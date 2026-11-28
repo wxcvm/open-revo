@@ -602,6 +602,11 @@ button {
 }
 
 .awake-switch-wrap select:disabled { opacity: .65; }
+.awake-control .awake-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; }
+.awake-form label { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.awake-form input[type="number"] { width: 6rem; }
+.awake-power-context { display: block; margin-block: 5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.awake-error { display: block; color: var(--status-error); }
 
 .oem-switch-card {
   position: relative;

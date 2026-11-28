@@ -49,6 +49,7 @@ pub struct TrayKeeper(#[allow(dead_code)] pub TrayIcon);
 
 static GLOBAL_TRAY: OnceLock<TrayIcon> = OnceLock::new();
 static TRAY_MENU_CONTROLS: OnceLock<TrayMenuControls> = OnceLock::new();
+static AWAKE_MENU_ITEM: OnceLock<CheckMenuItem<tauri::Wry>> = OnceLock::new();
 
 /// Updates the tray window presentation mode checkmarks (Full Panel vs Mini Drawer).
 pub fn update_tray_window_mode(is_expanded: bool) {
@@ -75,14 +76,48 @@ pub fn update_tray_fan_boost(enabled: bool) {
     }
 }
 
-pub(crate) fn update_background_awake(enabled: bool, timed: bool, failed: bool) {
-    if let Some(ctrl) = TRAY_MENU_CONTROLS.get() {
-        let _ = ctrl.background_awake.set_checked(enabled);
-        let label = if failed { "后台保活（Windows 请求失败）" }
-            else if timed { "后台保活（定时中）" }
-            else { "后台保活（允许熄屏）" };
-        let _ = ctrl.background_awake.set_text(label);
+pub(crate) fn update_background_awake(status: super::background_awake::AwakeStatus, failed: bool) {
+    use super::background_awake::EndReason;
+    if let Some(item) = AWAKE_MENU_ITEM.get() {
+        let _ = item.set_checked(status.enabled);
+        let label = if failed { "后台任务保活（请求失败）" }
+            else if status.enabled && status.limited_on_battery { "后台任务保活（S0 电池限制）" }
+            else if status.enabled && status.duration_minutes.is_some() { "后台任务保活（定时中）" }
+            else if status.enabled { "后台任务保活（持续）" }
+            else if status.end_reason == Some(EndReason::TimerElapsed) { "后台任务保活（已到期）" }
+            else if status.end_reason == Some(EndReason::SystemSleep) { "后台任务保活（睡眠后已停止）" }
+            else { "后台任务保活（允许熄屏）" };
+        let _ = item.set_text(label);
     }
+}
+
+pub(crate) fn build_background_awake_items(
+    app: &AppHandle,
+) -> Result<(CheckMenuItem<tauri::Wry>, Submenu<tauri::Wry>), tauri::Error> {
+    let item = CheckMenuItem::with_id(
+        app, "background_awake", "后台任务保活（允许熄屏）", true,
+        super::background_awake::active(), None::<&str>,
+    )?;
+    let awake_30 = MenuItem::with_id(app, "background_awake_30", "从现在计时 · 30 分钟", true, None::<&str>)?;
+    let awake_120 = MenuItem::with_id(app, "background_awake_120", "从现在计时 · 2 小时", true, None::<&str>)?;
+    let awake_480 = MenuItem::with_id(app, "background_awake_480", "从现在计时 · 8 小时", true, None::<&str>)?;
+    let timed = Submenu::with_items(app, "定时保活", true, &[&awake_30, &awake_120, &awake_480])?;
+    let _ = AWAKE_MENU_ITEM.set(item.clone());
+    super::background_awake::bind(app);
+    update_background_awake(super::background_awake::get_background_awake_status(), false);
+    Ok((item, timed))
+}
+
+pub(crate) fn handle_background_awake_event(app: &AppHandle, id: &str) -> bool {
+    use super::background_awake::{start_timed_from_tray, toggle_from_tray};
+    match id {
+        "background_awake" => toggle_from_tray(app),
+        "background_awake_30" => start_timed_from_tray(app, 30),
+        "background_awake_120" => start_timed_from_tray(app, 120),
+        "background_awake_480" => start_timed_from_tray(app, 480),
+        _ => return false,
+    }
+    true
 }
 
 /// Hook for future autostart tray checkmark synchronization.
@@ -116,13 +151,7 @@ pub fn build_tray_menu(
     let full_panel_item = CheckMenuItem::with_id(app, "mode_full_panel", "🖥️ 完整面板", true, is_expanded, None::<&str>)?;
     let mini_drawer_item = CheckMenuItem::with_id(app, "mode_mini_drawer", "🪟 迷你抽屉", true, !is_expanded, None::<&str>)?;
     let turn_off_screen_item = MenuItem::with_id(app, "turn_off_screen", "🌙 关闭屏幕 (3秒防误触)", true, None::<&str>)?;
-    let background_awake_item = CheckMenuItem::with_id(
-        app, "background_awake", "后台保活（允许熄屏）", true, crate::system::background_awake::active(), None::<&str>,
-    )?;
-    let awake_30 = MenuItem::with_id(app, "background_awake_30", "30 分钟", true, None::<&str>)?;
-    let awake_120 = MenuItem::with_id(app, "background_awake_120", "2 小时", true, None::<&str>)?;
-    let awake_480 = MenuItem::with_id(app, "background_awake_480", "8 小时", true, None::<&str>)?;
-    let timed_awake = Submenu::with_items(app, "定时保活", true, &[&awake_30, &awake_120, &awake_480])?;
+    let (background_awake_item, timed_awake) = build_background_awake_items(app)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
     let initial_mode = ec.lock().get_power_mode();
@@ -183,11 +212,10 @@ pub fn handle_tray_menu_event(
     event_id: &str,
     ec_clone: &Arc<Mutex<EcBridge>>,
 ) {
+    if handle_background_awake_event(app_handle, event_id) {
+        return;
+    }
     match event_id {
-        "background_awake" => crate::system::background_awake::toggle_from_tray(app_handle),
-        "background_awake_30" => crate::system::background_awake::start_timed_from_tray(app_handle, 30),
-        "background_awake_120" => crate::system::background_awake::start_timed_from_tray(app_handle, 120),
-        "background_awake_480" => crate::system::background_awake::start_timed_from_tray(app_handle, 480),
         "mode_full_panel" => {
             crate::log_info!("TRAY", "Menu 'mode_full_panel' (完整面板) clicked");
             crate::system::window::switch_to_full_panel(app_handle);

@@ -1,6 +1,7 @@
 //! An independent, session-only Windows idle-sleep request for background jobs.
 use parking_lot::Mutex;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
@@ -9,49 +10,105 @@ use windows::{
     Win32::{
         Foundation::HANDLE,
         System::{
-            Power::{PowerClearRequest, PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest},
-            Threading::{REASON_CONTEXT, REASON_CONTEXT_0, POWER_REQUEST_CONTEXT_SIMPLE_STRING},
+            Power::{
+                GetPwrCapabilities, GetSystemPowerStatus, PowerClearRequest, PowerCreateRequest,
+                PowerRequestSystemRequired, PowerSetRequest, SYSTEM_POWER_CAPABILITIES,
+                SYSTEM_POWER_STATUS,
+            },
+            Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
         },
     },
 };
 
-const REASON: &str = "OpenRevo Background Awake (ARTEX)";
+const REASON: &str = "OpenRevo Background Awake";
+const MAX_MINUTES: u16 = 1440;
 pub(crate) const EVENT: &str = "background-awake-state-changed";
 pub(crate) const STATUS_EVENT: &str = "background-awake-status-changed";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndReason {
+    Manual,
+    TimerElapsed,
+    SystemSleep,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Supply {
+    Ac,
+    Battery,
+    Unknown,
+}
 
 #[derive(Clone, Copy, serde::Serialize)]
 pub struct AwakeStatus {
     pub enabled: bool,
     pub remaining_ms: Option<u64>,
+    pub(crate) duration_minutes: Option<u16>,
+    pub(crate) end_reason: Option<EndReason>,
+    pub(crate) limited_on_battery: bool,
+    power_source: Supply,
+    modern_standby: Option<bool>,
 }
 
 struct Lease {
     request: Option<OwnedHandle>,
     deadline: Option<Instant>,
+    duration_minutes: Option<u16>,
+    end_reason: Option<EndReason>,
     generation: u64,
     timer: Option<JoinHandle<()>>,
 }
 
 impl Lease {
     const fn new() -> Self {
-        Self { request: None, deadline: None, generation: 0, timer: None }
+        Self {
+            request: None,
+            deadline: None,
+            duration_minutes: None,
+            end_reason: None,
+            generation: 0,
+            timer: None,
+        }
     }
 
-    fn set(&mut self, enabled: bool, minutes: Option<u16>, now: Instant) -> Result<(bool, Option<Instant>), String> {
-        let deadline = if enabled {
-            match minutes {
-                Some(value @ 1..=720) => Some(now + Duration::from_secs(u64::from(value) * 60)),
-                Some(_) => return Err("定时保活时长须在 1–720 分钟之间".into()),
-                None => None,
-            }
-        } else { None };
-        let enabled = apply(&mut self.request, enabled)?;
+    fn begin(&mut self, minutes: Option<u16>, now: Instant) -> Result<Option<Instant>, String> {
+        let deadline = match minutes {
+            Some(value @ 1..=MAX_MINUTES) => Some(now + Duration::from_secs(u64::from(value) * 60)),
+            Some(_) => return Err(format!("定时保活时长须在 1–{MAX_MINUTES} 分钟之间")),
+            None => None,
+        };
+        // Establish the replacement before dropping the old handle. Windows
+        // may already have terminated the old request under its battery policy.
+        // This is done only for an explicit start/renewal, never by a watchdog.
+        let mut next = None;
+        apply(&mut next, true)?;
+        let mut previous = std::mem::replace(&mut self.request, next);
+        let _ = apply(&mut previous, false);
         if let Some(previous) = self.timer.take() {
             previous.abort();
         }
         self.generation = self.generation.wrapping_add(1);
         self.deadline = deadline;
-        Ok((enabled, deadline))
+        self.duration_minutes = minutes;
+        self.end_reason = None;
+        Ok(deadline)
+    }
+
+    fn stop(&mut self, reason: EndReason) -> bool {
+        if self.request.is_none() {
+            return false;
+        }
+        let _ = apply(&mut self.request, false);
+        if let Some(previous) = self.timer.take() {
+            previous.abort();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.deadline = None;
+        self.duration_minutes = None;
+        self.end_reason = Some(reason);
+        true
     }
 
     fn expire(&mut self, generation: u64, now: Instant) -> bool {
@@ -60,26 +117,59 @@ impl Lease {
         }
         // This runs on the timer itself; discard the handle without aborting this task.
         self.timer.take();
-        let _ = self.set(false, None, now);
-        true
+        self.stop(EndReason::TimerElapsed)
     }
 
-    fn status(&self) -> AwakeStatus {
+    fn status(&self, power_source: Supply, modern_standby: Option<bool>) -> AwakeStatus {
         AwakeStatus {
             enabled: self.request.is_some(),
-            remaining_ms: self.deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64),
+            remaining_ms: self
+                .deadline
+                .map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64),
+            duration_minutes: self.duration_minutes,
+            end_reason: self.end_reason,
+            limited_on_battery: modern_standby == Some(true) && power_source == Supply::Battery,
+            power_source,
+            modern_standby,
         }
     }
 }
 
 static REQUEST: Mutex<Lease> = Mutex::new(Lease::new());
+static NOTIFY_APP: OnceLock<AppHandle> = OnceLock::new();
+static S0_IDLE: OnceLock<Option<bool>> = OnceLock::new();
+
+fn power_context() -> (Supply, Option<bool>) {
+    let modern_standby = *S0_IDLE.get_or_init(|| {
+        let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+        unsafe { GetPwrCapabilities(&mut caps) }
+            .as_bool()
+            .then_some(caps.AoAc.as_bool())
+    });
+    let mut status = SYSTEM_POWER_STATUS::default();
+    let source = match unsafe { GetSystemPowerStatus(&mut status) }.map(|()| status.ACLineStatus) {
+        Ok(0) => Supply::Battery,
+        Ok(1) => Supply::Ac,
+        _ => Supply::Unknown,
+    };
+    (source, modern_standby)
+}
+
+pub(crate) fn bind(app: &AppHandle) {
+    let _ = NOTIFY_APP.set(app.clone());
+}
 
 fn acquire() -> windows::core::Result<OwnedHandle> {
-    let mut reason = REASON.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
+    let mut reason = REASON
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
     let context = REASON_CONTEXT {
         Version: 0, // POWER_REQUEST_CONTEXT_VERSION
         Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
-        Reason: REASON_CONTEXT_0 { SimpleReasonString: PWSTR(reason.as_mut_ptr()) },
+        Reason: REASON_CONTEXT_0 {
+            SimpleReasonString: PWSTR(reason.as_mut_ptr()),
+        },
     };
     // The request object copies the reason. The owned handle also releases the
     // request after a crash/exit, and on failure before storing it.
@@ -98,7 +188,9 @@ fn apply(request: &mut Option<OwnedHandle>, enabled: bool) -> Result<bool, Strin
         if let Some(handle) = request.take() {
             // Windows may already have cleared the request on explicit sleep.
             // Closing the sole handle also removes any remaining request.
-            let _ = unsafe { PowerClearRequest(HANDLE(handle.as_raw_handle()), PowerRequestSystemRequired) };
+            let _ = unsafe {
+                PowerClearRequest(HANDLE(handle.as_raw_handle()), PowerRequestSystemRequired)
+            };
         }
     }
     Ok(request.is_some())
@@ -112,30 +204,36 @@ fn publish(app: &AppHandle, failed: bool) {
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         let status = get_background_awake_status();
-        super::tray::update_background_awake(status.enabled, status.remaining_ms.is_some(), failed && !status.enabled);
+        super::tray::update_background_awake(status, failed && !status.enabled);
         let _ = ui.emit(EVENT, status.enabled);
         let _ = ui.emit(STATUS_EVENT, status);
     });
 }
 
 fn update(app: &AppHandle, enabled: Option<bool>, minutes: Option<u16>) -> Result<bool, String> {
+    bind(app);
     let result = {
         let mut lease = REQUEST.lock();
         let enable = enabled.unwrap_or(lease.request.is_none());
-        lease.set(enable, minutes, Instant::now()).map(|(enabled, deadline)| {
-            if let Some(deadline) = deadline {
-                let app = app.clone();
-                let generation = lease.generation;
-                lease.timer = Some(tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep_until(deadline.into()).await;
-                    let expired = REQUEST.lock().expire(generation, Instant::now());
-                    if expired {
-                        publish(&app, false);
-                    }
-                }));
-            }
-            enabled
-        })
+        if !enable {
+            lease.stop(EndReason::Manual);
+            Ok(false)
+        } else {
+            lease.begin(minutes, Instant::now()).map(|deadline| {
+                if let Some(deadline) = deadline {
+                    let app = app.clone();
+                    let generation = lease.generation;
+                    lease.timer = Some(tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep_until(deadline.into()).await;
+                        let expired = REQUEST.lock().expire(generation, Instant::now());
+                        if expired {
+                            publish(&app, false);
+                        }
+                    }));
+                }
+                true
+            })
+        }
     };
     publish(app, result.is_err());
     result
@@ -154,18 +252,21 @@ pub(crate) fn start_timed_from_tray(app: &AppHandle, minutes: u16) {
 }
 
 pub(crate) fn release() {
-    let _ = REQUEST.lock().set(false, None, Instant::now());
+    REQUEST.lock().stop(EndReason::Manual);
 }
 
 pub(crate) fn release_for_sleep() {
-    if !active() {
-        return;
+    // A real sleep transition (whether due to a user action or OS policy) ends
+    // this lease. Normal locking and screen-off events never release it.
+    let stopped = REQUEST.lock().stop(EndReason::SystemSleep);
+    if stopped {
+        power_context_changed();
     }
-    // Explicit sleep is not an error. The next session must opt in again.
-    if let Some(app) = super::webview_orchestrator::WebviewOrchestrator::global().app() {
-        let _ = update(&app, Some(false), None);
-    } else {
-        release();
+}
+
+pub(crate) fn power_context_changed() {
+    if let Some(app) = NOTIFY_APP.get() {
+        publish(app, false);
     }
 }
 
@@ -176,11 +277,16 @@ pub fn get_background_awake() -> bool {
 
 #[tauri::command]
 pub fn get_background_awake_status() -> AwakeStatus {
-    REQUEST.lock().status()
+    let (source, s0) = power_context();
+    REQUEST.lock().status(source, s0)
 }
 
 #[tauri::command]
-pub fn set_background_awake(window: tauri::WebviewWindow, enable: bool, minutes: Option<u16>) -> Result<bool, String> {
+pub fn set_background_awake(
+    window: tauri::WebviewWindow,
+    enable: bool,
+    minutes: Option<u16>,
+) -> Result<bool, String> {
     use tauri::Manager;
     if window.label() != "main" {
         super::manager::authorize(&window, true)?;
@@ -208,36 +314,90 @@ mod tests {
     fn superseded_timer_cannot_release_new_request_and_invalid_duration_preserves_it() {
         let now = Instant::now();
         let mut lease = Lease::new();
-        let (_, original) = lease.set(true, Some(1), now).unwrap();
+        let original = lease.begin(Some(1), now).unwrap();
         let old_generation = lease.generation;
-        let (_, extended) = lease.set(true, Some(2), now).unwrap();
-        assert!(lease.set(true, Some(0), now).is_err());
-        assert!(lease.set(true, Some(721), now).is_err());
+        let original_request = lease.request.as_ref().unwrap().as_raw_handle();
+        let extended = lease.begin(Some(MAX_MINUTES), now).unwrap();
+        assert_ne!(
+            lease.request.as_ref().unwrap().as_raw_handle(),
+            original_request
+        );
+        assert!(lease.begin(Some(0), now).is_err());
+        assert!(lease.begin(Some(MAX_MINUTES + 1), now).is_err());
         let current_generation = lease.generation;
         assert!(!lease.expire(old_generation, original.unwrap()));
         assert!(!lease.expire(current_generation, original.unwrap()));
-        assert!(lease.status().enabled);
+        assert!(lease.status(Supply::Ac, Some(true)).enabled);
         assert!(lease.expire(current_generation, extended.unwrap()));
-        assert!(!lease.status().enabled);
+        let after = lease.status(Supply::Ac, Some(true));
+        assert!(!after.enabled);
+        assert_eq!(after.end_reason, Some(EndReason::TimerElapsed));
         assert!(!lease.expire(current_generation, extended.unwrap()));
+    }
+
+    #[test]
+    fn sleep_ends_the_lease_without_restart_and_dc_warning_is_not_a_success_claim() {
+        let mut lease = Lease::new();
+        assert!(!lease.stop(EndReason::SystemSleep));
+        lease.begin(None, Instant::now()).unwrap();
+        let before = lease.status(Supply::Battery, Some(true));
+        assert!(before.limited_on_battery && before.enabled);
+        assert!(lease.stop(EndReason::SystemSleep));
+        assert!(!lease.stop(EndReason::Manual));
+        let stopped = lease.status(Supply::Ac, Some(true));
+        assert!(!stopped.enabled);
+        assert_eq!(stopped.end_reason, Some(EndReason::SystemSleep));
+        assert!(!stopped.limited_on_battery);
     }
 
     #[test]
     #[ignore = "requires elevated powercfg /requests for kernel readback"]
     fn background_awake_powercfg_readback() {
         use std::process::Command;
-        fn requests() -> String {
-            let output = Command::new("powercfg.exe").arg("/requests").output().unwrap();
+        fn matching_sections() -> Vec<String> {
+            let powercfg = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("powercfg.exe");
+            let output = Command::new(powercfg).arg("/requests").output().unwrap();
             assert!(output.status.success(), "{:?}", output.status);
-            String::from_utf8_lossy(&output.stdout).into_owned()
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut section = "UNKNOWN";
+            let mut result = Vec::new();
+            for line in text.lines().map(str::trim) {
+                if let Some(label) = line.strip_suffix(':') {
+                    section = label;
+                } else if line == REASON {
+                    result.push(section.to_owned());
+                }
+            }
+            result
         }
-        let mut request = None;
-        assert!(!requests().contains(REASON), "existing OpenRevo request; disable before testing");
-        apply(&mut request, true).unwrap();
-        let output = requests();
-        println!("{output}");
-        assert_eq!(output.matches(REASON).count(), 1);
-        apply(&mut request, false).unwrap();
-        assert!(!requests().contains(REASON), "request must disappear after release");
+        assert!(
+            matching_sections().is_empty(),
+            "existing matching request; leave it undisturbed"
+        );
+        let mut lease = Lease::new();
+        lease.begin(None, Instant::now()).unwrap();
+        assert_eq!(matching_sections(), ["SYSTEM"]);
+        let handle = lease.request.as_ref().unwrap().as_raw_handle();
+        // Shorten the fixture's starting age; release only after the real
+        // monotonic deadline passes. No OS plan or sleep state is changed.
+        let deadline = lease
+            .begin(Some(1), Instant::now() - Duration::from_secs(55))
+            .unwrap()
+            .unwrap();
+        assert_ne!(lease.request.as_ref().unwrap().as_raw_handle(), handle);
+        assert_eq!(matching_sections(), ["SYSTEM"]);
+        let generation = lease.generation;
+        std::thread::sleep(
+            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(20),
+        );
+        assert!(lease.expire(generation, Instant::now()));
+        assert!(
+            matching_sections().is_empty(),
+            "request must disappear after expiry"
+        );
+        let (supply, s0) = power_context();
+        println!("POWER_REQUEST before=none active=SYSTEM renewed=SYSTEM after_timer=none; source={supply:?}; S0={s0:?}");
     }
 }

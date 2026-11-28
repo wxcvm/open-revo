@@ -39,7 +39,6 @@ export type ControlSnapshot = { audio: ControlReading<Playback>; power: ControlR
 export type ControlAction = { kind: 'volume'; device: string; expected: number; level: number }
   | { kind: 'mute'; device: string; expected: boolean; muted: boolean }
   | { kind: 'energy'; expected: PowerMode; mode: PowerMode };
-export type AwakeState = { enabled: boolean; remaining_ms: number | null };
 export type Section = 'tree' | 'largest' | 'duplicates' | 'cleanup';
 export type ScanRow = {
   id: number; path: string; category: string; logical: number; allocated: number | null; count: number; group: number | null;
@@ -67,8 +66,6 @@ export const manager = {
   hardwarePanel: () => invoke<void>('manager_hardware_panel'),
   quickControls: () => invoke<ControlSnapshot>('manager_quick_controls'),
   setQuickControl: (action: ControlAction) => invoke<ControlSnapshot>('manager_set_quick_control', { action }),
-  awakeStatus: () => invoke<AwakeState>('get_background_awake_status'),
-  setAwake: (enable: boolean, minutes?: number) => invoke<boolean>('set_background_awake', { enable, minutes }),
   saveVolume: (id: number) => invoke<Scan>('manager_save_volume_snapshot', { id }),
   health: () => invoke<Health>('manager_health'),
   windows: <T>(kind: 'apps' | 'startup' | 'health' | 'events', hours?: number) =>

@@ -3,110 +3,158 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { MoonStar } from 'lucide-react';
 
-type AwakeStatus = { enabled: boolean; remaining_ms: number | null };
+type EndReason = 'manual' | 'timer_elapsed' | 'system_sleep';
+type AwakeStatus = {
+  enabled: boolean;
+  remaining_ms: number | null;
+  duration_minutes: number | null;
+  end_reason: EndReason | null;
+  power_source: 'ac' | 'battery' | 'unknown';
+  modern_standby: boolean | null;
+  limited_on_battery: boolean;
+};
 
-export function BackgroundAwakeSwitch() {
-  const [active, setActive] = useState<boolean | null>(null);
-  const [minutes, setMinutes] = useState(0);
-  const [deadline, setDeadline] = useState<number | null>(null);
+const MAX_MINUTES = 1440;
+const END_TEXT: Record<EndReason, string> = {
+  manual: '已手动停止',
+  timer_elapsed: '定时到期，已释放请求',
+  system_sleep: '系统进入过睡眠，已停止；唤醒后不自动开启',
+};
+const HELP = '适用于各种后台任务，不绑定应用。向 Windows 请求阻止空闲睡眠，允许熄屏和锁屏；不拦截手动睡眠、合盖策略或低电保护。';
+
+export function BackgroundAwakeControl({ compact = false }: { compact?: boolean }) {
+  const [status, setStatus] = useState<AwakeStatus>();
+  const [choice, setChoice] = useState('30');
+  const [custom, setCustom] = useState('90');
+  const [until, setUntil] = useState<number | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [pending, setPending] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [error, setError] = useState('');
+  const alive = useRef(false);
   const inFlight = useRef(false);
   const revision = useRef(0);
-  const applyStatus = ({ enabled, remaining_ms }: AwakeStatus) => {
-    setActive(enabled);
-    setDeadline(enabled && remaining_ms != null ? performance.now() + remaining_ms : null);
-    setSeconds(enabled && remaining_ms != null ? Math.ceil(remaining_ms / 1000) : 0);
+
+  const bind = (value: AwakeStatus) => {
+    setStatus(value);
+    setReadFailed(false);
+    const ms = value.enabled ? value.remaining_ms : null;
+    setUntil(ms == null ? null : performance.now() + ms);
+    setSeconds(ms == null ? 0 : Math.ceil(ms / 1000));
   };
 
   useEffect(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
+    alive.current = true;
     const read = async () => {
-      const seen = revision.current;
+      if (disposed || inFlight.current || document.hidden) return;
+      const version = ++revision.current;
       try {
-        const status = await invoke<AwakeStatus>('get_background_awake_status');
-        if (!disposed && seen === revision.current) {
-          applyStatus(status);
-          setError('');
-        }
+        const value = await invoke<AwakeStatus>('get_background_awake_status');
+        if (!disposed && version === revision.current) bind(value);
       } catch {
-        if (!disposed && seen === revision.current) setError('未能读取后台保活状态');
+        if (!disposed && version === revision.current) {
+          setStatus(undefined);
+          setUntil(null);
+          setReadFailed(true);
+        }
       }
     };
+    void read();
     void listen<AwakeStatus>('background-awake-status-changed', ({ payload }) => {
       if (!disposed) {
         revision.current++;
-        applyStatus(payload);
+        bind(payload);
       }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unsubscribe = fn;
-      return read();
-    }).catch(() => { void read(); });
+    }).then(stop => { if (disposed) stop(); else unsubscribe = stop; }).catch(() => {});
     window.addEventListener('focus', read);
+    document.addEventListener('visibilitychange', read);
+    const refresh = window.setInterval(read, 6000);
     return () => {
       disposed = true;
+      alive.current = false;
       unsubscribe?.();
+      window.clearInterval(refresh);
       window.removeEventListener('focus', read);
+      document.removeEventListener('visibilitychange', read);
     };
   }, []);
 
   useEffect(() => {
-    if (deadline === null) return;
-    const timer = window.setInterval(() => {
-      setSeconds(Math.max(0, Math.ceil((deadline - performance.now()) / 1000)));
+    if (until === null) return;
+    const ticker = window.setInterval(() => {
+      setSeconds(Math.max(0, Math.ceil((until - performance.now()) / 1000)));
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [deadline]);
+    return () => window.clearInterval(ticker);
+  }, [until]);
 
-  const toggle = async () => {
-    if (inFlight.current || active === null) return;
+  const minutes = choice === '0' ? null : Number(choice === 'custom' ? custom : choice);
+  const valid = minutes === null || (Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES);
+  const request = async (enable: boolean) => {
+    if (!status || inFlight.current || (enable && !valid)) return;
     inFlight.current = true;
-    const seen = ++revision.current;
+    revision.current++;
     setPending(true);
     setError('');
     try {
-      await invoke<boolean>('set_background_awake', { enable: !active, minutes: !active && minutes > 0 ? minutes : null });
-      const status = await invoke<AwakeStatus>('get_background_awake_status');
-      if (seen === revision.current) applyStatus(status);
+      await invoke<boolean>('set_background_awake', { enable, minutes: enable ? minutes : null });
+      const version = ++revision.current;
+      const value = await invoke<AwakeStatus>('get_background_awake_status');
+      if (alive.current && version === revision.current) bind(value);
     } catch (cause) {
-      setError(typeof cause === 'string' ? cause : 'Windows 未接受后台保活请求');
+      if (alive.current) setError(typeof cause === 'string' ? cause : cause instanceof Error ? cause.message : 'Windows 保活操作未确认');
     } finally {
       inFlight.current = false;
-      setPending(false);
+      if (alive.current) setPending(false);
     }
   };
 
+  const enabled = status?.enabled ?? false;
   const countdown = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
     .map(part => String(part).padStart(2, '0')).join(':');
-  return (
-    <div className="awake-switch-wrap">
-    <button
-      type="button"
-      className={`oem-switch-card ${active ? 'active' : ''}`}
-      aria-label="后台保活"
-      aria-pressed={active ?? undefined}
-      disabled={pending || active === null}
-      onClick={toggle}
-      title="为 ARTEX 等后台任务请求阻止空闲睡眠；允许系统熄屏和锁屏，不阻止手动睡眠。长时间运行建议接电。"
-    >
+  const label = pending ? '正在提交…' : !status ? readFailed ? 'Windows 状态暂未读到' : '正在读取 Windows 状态…' :
+    enabled ? until === null ? 'Windows 已接收请求 · 持续' : 'Windows 已接收请求 · 剩余 ' + countdown :
+      status.end_reason ? END_TEXT[status.end_reason] : '保活未开启';
+  const busy = pending || !status;
+  const source = status?.power_source === 'ac' ? '接通电源' : status?.power_source === 'battery' ? '电池供电' : '供电状态未知';
+  return <div className={compact ? 'awake-switch-wrap awake-control' : 'awake-control'}>
+    {compact && <button type="button" className={'oem-switch-card' + (enabled ? ' active' : '')}
+      aria-label="后台任务保活" aria-pressed={status ? enabled : undefined} disabled={busy || (!enabled && !valid)}
+      onClick={() => void request(!enabled)} title={HELP}>
       <span className="oem-bracket-tl" /><span className="oem-bracket-tr" />
       <span className="oem-bracket-bl" /><span className="oem-bracket-br" />
       <span className="oem-icon-badge"><MoonStar className="w-4 h-4" /></span>
-      <span className="oem-switch-title">后台保活</span>
-      <small>{error ? <span role="alert">{error}</span> : pending ? '正在请求…'
-        : active ? (deadline === null ? '已请求 · 可熄屏' : countdown)
-        : active === null ? '读取中…' : '防空闲睡眠 · 可熄屏'}</small>
-    </button>
-    <select aria-label="后台保活时长" value={minutes} disabled={pending || active !== false}
-      onChange={event => setMinutes(Number(event.target.value))}>
-      <option value={0}>手动关闭</option>
-      <option value={30}>30 分钟</option>
-      <option value={120}>2 小时</option>
-      <option value={480}>8 小时</option>
-    </select>
+      <span className="oem-switch-title">后台任务保活</span>
+      <small>{label}</small>
+    </button>}
+    <div className={compact ? 'awake-form' : 'resource-actions awake-form'}>
+      <label>设置时长 <select aria-label="后台任务保活时长" value={choice} disabled={busy}
+        onChange={event => setChoice(event.target.value)}>
+        <option value="30">30 分钟</option><option value="120">2 小时</option>
+        <option value="480">8 小时</option><option value="custom">自定义</option>
+        <option value="0">持续（本次会话）</option>
+      </select></label>
+      {choice === 'custom' && <label>
+        分钟 <input type="number" aria-label="自定义保活分钟数" min={1} max={MAX_MINUTES} step={1}
+          value={custom} disabled={busy} aria-invalid={!valid} onChange={event => setCustom(event.target.value)} />
+      </label>}
+      {!compact && <button type="button" className="toggle-btn active-indigo" disabled={busy || (!enabled && !valid)}
+        onClick={() => void request(!enabled)}>{enabled ? '停止保活' : '开启保活'}</button>}
+      {enabled && <button type="button" className="toggle-btn"
+        disabled={busy || !valid} onClick={() => void request(true)}>{minutes === null ? '申请持续保活' : '从现在重新计时'}</button>}
     </div>
-  );
+    {!valid && <small>请输入 1–{MAX_MINUTES} 的整数分钟。</small>}
+    {!compact && <p role="status">{label}</p>}
+    {status && <small className="awake-power-context">
+      {source}{status.modern_standby && ' · S0 现代待机'}
+      {status.limited_on_battery && ' · 到达系统空闲睡眠时限后，Windows 仍可能在 5 分钟后撤销请求；长任务接电运行'}
+    </small>}
+    {!compact && <small className="awake-power-context">{HELP} 退出 OpenRevo 会释放请求。</small>}
+    {error && <small className="awake-error" role="alert">{error}</small>}
+  </div>;
+}
+
+export function BackgroundAwakeSwitch() {
+  return <BackgroundAwakeControl compact />;
 }

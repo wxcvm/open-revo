@@ -55,3 +55,15 @@ test('boot, logging, and power restore contain no code to regenerate a removed s
     assert.doesNotMatch(read('src-tauri/src/' + name), /sync_autostart_target_path|set_autostart_enabled/);
   }
 });
+
+test('both tray modes share a task-neutral system-only request', () => {
+  const awake = read('src-tauri/src/system/background_awake.rs').split('#[cfg(test)]')[0];
+  const tray = read('src-tauri/src/system/tray.rs');
+  const standard = read('src-tauri/src/system/desktop_session.rs');
+  assert.match(awake, /const REASON: &str = "OpenRevo Background Awake";/);
+  assert.match(awake, /PowerSetRequest\(handle, PowerRequestSystemRequired\)/);
+  assert.doesNotMatch(awake, /ARTEX|PowerRequestDisplayRequired|SetThreadExecutionState/);
+  assert.match(tray, /let \(background_awake_item, timed_awake\) = build_background_awake_items\(app\)/);
+  assert.match(standard, /let \(awake, timed\) = super::tray::build_background_awake_items\(app\)/);
+  assert.match(standard, /super::tray::handle_background_awake_event\(app, id\)/);
+});

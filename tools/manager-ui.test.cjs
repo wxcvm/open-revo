@@ -53,7 +53,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             if (action.kind === 'energy') power = action.mode;
             return quick();
           }
-          case 'get_background_awake_status': return { enabled: awake, remaining_ms: awake ? 30 * 60000 : null };
+          case 'get_background_awake_status': return { enabled: awake, remaining_ms: awake ? 30 * 60000 : null,
+            duration_minutes: awake ? 30 : null, end_reason: null, power_source: 'ac', modern_standby: true, limited_on_battery: false };
           case 'set_background_awake': awake = args.enable; return awake;
           case 'manager_health': return { time_ms: time, memory: { visible: 32 * 2 ** 30, available: 7 * 2 ** 30, load: 78 },
             antivirus: 'good', firewall: 'unavailable', volumes: [drive] };

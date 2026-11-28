@@ -75,15 +75,21 @@ pub(crate) fn request_manager(app: &AppHandle) {
 fn setup_tray(app: &AppHandle) -> tauri::Result<super::tray::TrayKeeper> {
     let open = MenuItem::with_id(app, "manager-open", "打开管理中心", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "manager-exit", "退出 OpenRevo", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &exit])?;
+    let (awake, timed) = super::tray::build_background_awake_items(app)?;
+    let menu = Menu::with_items(app, &[&open, &awake, &timed, &exit])?;
     let mut builder = TrayIconBuilder::with_id("openrevo-management")
         .tooltip("OpenRevo · 标准权限管理中心")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "manager-open" => request_manager(app),
-            "manager-exit" => app.exit(0),
-            _ => {}
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if !super::tray::handle_background_awake_event(app, id) {
+                match id {
+                    "manager-open" => request_manager(app),
+                    "manager-exit" => app.exit(0),
+                    _ => {}
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if matches!(

@@ -20,36 +20,39 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
     await page.route('**/awake-fixture.html', route => route.fulfill({ contentType: 'text/html', body: html }));
     await page.addInitScript(() => {
       const callbacks = new Map();
-      let listener, next = 0, active = false, attempts = 0, remaining = null;
+      let listener, next = 0, active = false, attempts = 0, remaining = null, duration = null, ended = null, battery = false;
+      const status = () => ({ enabled: active, remaining_ms: remaining, duration_minutes: duration, end_reason: ended,
+        power_source: battery ? 'battery' : 'ac', modern_standby: true, limited_on_battery: battery });
       window.__TAURI_INTERNALS__ = {
         transformCallback(callback) { callbacks.set(++next, callback); return next; },
         unregisterCallback(id) { callbacks.delete(id); },
         async invoke(name, args) {
           if (name === 'plugin:event|listen') { listener = args.handler; return 1; }
           if (name === 'plugin:event|unlisten') return;
-          if (name === 'get_background_awake_status') return { enabled: active, remaining_ms: remaining };
+          if (name === 'get_background_awake_status') return status();
           if (name !== 'set_background_awake') throw new Error(name);
           if (attempts++ === 0) throw 'Windows 请求失败';
           await new Promise(resolve => { window.finishRequest = resolve; });
           active = args.enable;
           remaining = args.enable && args.minutes ? args.minutes * 60000 : null;
+          duration = args.enable ? args.minutes : null;
+          ended = args.enable ? null : 'manual';
           window.appliedMinutes = args.minutes;
           return active;
         },
       };
-      window.emitFromTray = value => {
-        active = value;
-        remaining = null;
-        callbacks.get(listener)({ payload: { enabled: value, remaining_ms: remaining } });
+      window.emitFromTray = (value, reason = null, dc = false) => {
+        active = value; remaining = null; duration = null; ended = reason; battery = dc;
+        callbacks.get(listener)({ payload: status() });
       };
     });
     await page.goto('http://127.0.0.1:1443/awake-fixture.html');
-    const button = page.getByRole('button', { name: '后台保活' });
+    const button = page.getByRole('button', { name: '后台任务保活', exact: true });
     await page.waitForFunction(() => document.querySelector('button')?.getAttribute('aria-pressed') === 'false');
     await button.click();
     assert.equal(await page.getByRole('alert').textContent(), 'Windows 请求失败');
     assert.equal(await button.getAttribute('aria-pressed'), 'false');
-    const duration = page.getByRole('combobox', { name: '后台保活时长' });
+    const duration = page.getByRole('combobox', { name: '后台任务保活时长' });
     await duration.selectOption('120');
     await button.click();
     await page.waitForFunction(() => typeof window.finishRequest === 'function');
@@ -59,11 +62,26 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
     await page.waitForFunction(() => document.querySelector('button')?.getAttribute('aria-pressed') === 'true');
     assert.equal(await page.evaluate(() => window.appliedMinutes), 120);
     assert.match(await button.textContent(), /02:00:00|01:59:\d\d/);
-    assert.equal(await duration.isDisabled(), true);
-    await page.evaluate(() => window.emitFromTray(false));
-    await page.waitForFunction(() => document.querySelector('button')?.getAttribute('aria-pressed') === 'false');
     assert.equal(await duration.isDisabled(), false);
-    console.log('PASS background awake: default off, rejection visible, no false success, timed countdown, tray/expiry sync');
+    await duration.selectOption('custom');
+    const custom = page.getByRole('spinbutton', { name: '自定义保活分钟数' });
+    const renew = page.getByRole('button', { name: '从现在重新计时' });
+    await custom.fill('1441');
+    assert.equal(await renew.isDisabled(), true);
+    await custom.fill('7');
+    await page.evaluate(() => { window.finishRequest = undefined; });
+    await renew.click();
+    await page.waitForFunction(() => typeof window.finishRequest === 'function');
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => window.finishRequest());
+    await page.waitForFunction(() => window.appliedMinutes === 7);
+    await page.getByText(/00:07:00|00:06:\d\d/).waitFor();
+    await page.evaluate(() => window.emitFromTray(false, 'system_sleep', true));
+    await page.waitForFunction(() => document.querySelector('button')?.getAttribute('aria-pressed') === 'false');
+    await page.getByText(/系统进入过睡眠，已停止/).waitFor();
+    await page.getByText(/Windows 仍可能在 5 分钟后撤销请求/).waitFor();
+    assert.equal(await duration.isDisabled(), false);
+    console.log('PASS background awake: confirmed start, failure surfaces, explicit renewal, S0 DC warning and sleep sync');
   } finally {
     if (browser) await browser.close();
     await dev.close();

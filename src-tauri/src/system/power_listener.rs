@@ -24,6 +24,7 @@ const WM_DESTROY: u32 = 0x0002;
 const PBT_APMSUSPEND: u32 = 0x0004;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+const PBT_APMPOWERSTATUSCHANGE: u32 = 0x000A;
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
 const DEVICE_NOTIFY_WINDOW_HANDLE: windows::Win32::UI::WindowsAndMessaging::REGISTER_NOTIFICATION_FLAGS =
     windows::Win32::UI::WindowsAndMessaging::REGISTER_NOTIFICATION_FLAGS(0);
@@ -179,10 +180,17 @@ unsafe extern "system" fn power_wnd_proc(
         }
         WM_POWERBROADCAST => {
             let pbt = wparam.0 as u32;
+            if matches!(pbt, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) {
+                // A resume also invalidates any lease left behind by a missed
+                // suspend event. No request is reapplied during resume.
+                crate::system::background_awake::release_for_sleep();
+            }
+            if matches!(pbt, PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMESUSPEND) {
+                crate::system::background_awake::power_context_changed();
+            }
             if GLOBAL_EC.read().is_none() {
                 match pbt {
                     PBT_APMSUSPEND => {
-                        crate::system::background_awake::release_for_sleep();
                         set_resource_pause(ResourcePause::SystemSuspended, true);
                     }
                     PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
@@ -193,7 +201,6 @@ unsafe extern "system" fn power_wnd_proc(
                 return LRESULT(1);
             }
             if pbt == PBT_APMSUSPEND {
-                crate::system::background_awake::release_for_sleep();
                 set_resource_pause(ResourcePause::SystemSuspended, true);
                 // If Keep-Awake is active or screen was turned off for overnight tasks,
                 // NEVER degrade power mode to Office (1) and NEVER shut down water cooling!
