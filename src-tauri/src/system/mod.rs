@@ -49,3 +49,4 @@ pub mod battery;
 pub mod windows_energy;
 
 pub mod usage_txn;
+mod battery_awake;

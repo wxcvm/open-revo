@@ -154,6 +154,7 @@ pub(crate) fn run(background: bool) {
             background_awake::set_background_awake,
         ])
         .setup(|app| {
+            background_awake::bind(app.handle());
             if let Ok(dir) = app.path().app_local_data_dir() {
                 resources::start(dir.join("resource-history-v1"));
             }

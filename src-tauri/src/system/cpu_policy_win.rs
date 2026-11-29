@@ -141,7 +141,7 @@ fn guid_text(guid: &GUID) -> String {
     )
 }
 
-fn parse_guid(text: &str) -> Result<GUID, String> {
+pub(super) fn parse_guid(text: &str) -> Result<GUID, String> {
     let text = text.trim();
     let parts: Vec<&str> = text.split('-').collect();
     let lengths = [8usize, 4, 4, 4, 12];
@@ -176,7 +176,7 @@ fn parse_guid(text: &str) -> Result<GUID, String> {
     })
 }
 
-fn active_plan_guid() -> Result<(GUID, String), String> {
+pub(super) fn active_plan_guid() -> Result<(GUID, String), String> {
     let mut raw: *mut GUID = ptr::null_mut();
     let code: WIN32_ERROR = unsafe { PowerGetActiveScheme(HKEY::default(), &mut raw) };
     if code != ERROR_SUCCESS || raw.is_null() {

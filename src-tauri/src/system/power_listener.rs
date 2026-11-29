@@ -266,9 +266,11 @@ unsafe extern "system" fn power_wnd_proc(
             LRESULT(1)
         }
         WM_QUERYENDSESSION | WM_ENDSESSION => {
+            if msg == WM_ENDSESSION && wparam.0 != 0 {
+                crate::system::background_awake::release();
+            }
             if GLOBAL_EC.read().is_none() {
                 if msg == WM_ENDSESSION && wparam.0 != 0 {
-                    crate::system::background_awake::release();
                     set_resource_pause(ResourcePause::SystemSuspended, true);
                 }
                 return LRESULT(1);

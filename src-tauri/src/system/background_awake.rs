@@ -1,10 +1,12 @@
-//! An independent, session-only Windows idle-sleep request for background jobs.
+//! An independent Windows idle-sleep request with an optional finite battery policy.
+use super::battery_awake;
 use parking_lot::Mutex;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::{
     core::PWSTR,
     Win32::{
@@ -41,7 +43,7 @@ enum Supply {
     Unknown,
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct AwakeStatus {
     pub enabled: bool,
     pub remaining_ms: Option<u64>,
@@ -50,6 +52,10 @@ pub struct AwakeStatus {
     pub(crate) limited_on_battery: bool,
     power_source: Supply,
     modern_standby: Option<bool>,
+    pub(crate) battery_session: bool,
+    pub(crate) battery_confirmed: bool,
+    battery_available: bool,
+    pub(crate) battery_restore_error: Option<String>,
 }
 
 struct Lease {
@@ -59,6 +65,9 @@ struct Lease {
     end_reason: Option<EndReason>,
     generation: u64,
     timer: Option<JoinHandle<()>>,
+    battery: Option<battery_awake::Change>,
+    battery_record: Option<PathBuf>,
+    battery_restore_error: Option<String>,
 }
 
 impl Lease {
@@ -70,10 +79,21 @@ impl Lease {
             end_reason: None,
             generation: 0,
             timer: None,
+            battery: None,
+            battery_record: None,
+            battery_restore_error: None,
         }
     }
 
-    fn begin(&mut self, minutes: Option<u16>, now: Instant) -> Result<Option<Instant>, String> {
+    fn begin(
+        &mut self,
+        minutes: Option<u16>,
+        now: Instant,
+        battery: bool,
+    ) -> Result<Option<Instant>, String> {
+        if self.battery.is_some() {
+            return Err("先结束当前限时电池任务，再开启新的保活。".into());
+        }
         let deadline = match minutes {
             Some(value @ 1..=MAX_MINUTES) => Some(now + Duration::from_secs(u64::from(value) * 60)),
             Some(_) => return Err(format!("定时保活时长须在 1–{MAX_MINUTES} 分钟之间")),
@@ -84,6 +104,23 @@ impl Lease {
         // This is done only for an explicit start/renewal, never by a watchdog.
         let mut next = None;
         apply(&mut next, true)?;
+        if battery {
+            let minutes = minutes.ok_or("限时电池任务需要有限时长。")?;
+            let path = self
+                .battery_record
+                .as_deref()
+                .ok_or("电池恢复记录目录不可用。")?;
+            match battery_awake::begin(path, minutes) {
+                Ok(record) => {
+                    self.battery = Some(record);
+                    self.battery_restore_error = None;
+                }
+                Err(error) => {
+                    self.recover_battery();
+                    return Err(error);
+                }
+            }
+        }
         let mut previous = std::mem::replace(&mut self.request, next);
         let _ = apply(&mut previous, false);
         if let Some(previous) = self.timer.take() {
@@ -98,6 +135,7 @@ impl Lease {
 
     fn stop(&mut self, reason: EndReason) -> bool {
         if self.request.is_none() {
+            self.recover_battery();
             return false;
         }
         let _ = apply(&mut self.request, false);
@@ -108,7 +146,18 @@ impl Lease {
         self.deadline = None;
         self.duration_minutes = None;
         self.end_reason = Some(reason);
+        self.battery = None;
+        self.recover_battery();
         true
+    }
+
+    fn recover_battery(&mut self) {
+        if let Some(path) = &self.battery_record {
+            self.battery_restore_error = battery_awake::recover(path).err();
+            if let Some(error) = &self.battery_restore_error {
+                crate::log_warn!("AWAKE", "电池睡眠设置恢复待处理：{error}");
+            }
+        }
     }
 
     fn expire(&mut self, generation: u64, now: Instant) -> bool {
@@ -121,6 +170,10 @@ impl Lease {
     }
 
     fn status(&self, power_source: Supply, modern_standby: Option<bool>) -> AwakeStatus {
+        let battery_confirmed = self
+            .battery
+            .as_ref()
+            .is_some_and(battery_awake::still_applied);
         AwakeStatus {
             enabled: self.request.is_some(),
             remaining_ms: self
@@ -128,9 +181,15 @@ impl Lease {
                 .map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64),
             duration_minutes: self.duration_minutes,
             end_reason: self.end_reason,
-            limited_on_battery: modern_standby == Some(true) && power_source == Supply::Battery,
+            limited_on_battery: modern_standby == Some(true)
+                && power_source == Supply::Battery
+                && !battery_confirmed,
             power_source,
             modern_standby,
+            battery_session: self.battery.is_some(),
+            battery_confirmed,
+            battery_available: self.battery_record.is_some(),
+            battery_restore_error: self.battery_restore_error.clone(),
         }
     }
 }
@@ -156,7 +215,20 @@ fn power_context() -> (Supply, Option<bool>) {
 }
 
 pub(crate) fn bind(app: &AppHandle) {
-    let _ = NOTIFY_APP.set(app.clone());
+    NOTIFY_APP.get_or_init(|| {
+        match app.path().app_local_data_dir().and_then(|dir| {
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir.join("awake-battery-recovery-v1.json"))
+        }) {
+            Ok(path) => {
+                let mut lease = REQUEST.lock();
+                lease.battery_record = Some(path);
+                lease.recover_battery();
+            }
+            Err(error) => crate::log_warn!("AWAKE", "电池恢复记录目录不可用：{error}"),
+        }
+        app.clone()
+    });
 }
 
 fn acquire() -> windows::core::Result<OwnedHandle> {
@@ -204,35 +276,42 @@ fn publish(app: &AppHandle, failed: bool) {
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         let status = get_background_awake_status();
-        super::tray::update_background_awake(status, failed && !status.enabled);
+        super::tray::update_background_awake(&status, failed && !status.enabled);
         let _ = ui.emit(EVENT, status.enabled);
         let _ = ui.emit(STATUS_EVENT, status);
     });
 }
 
-fn update(app: &AppHandle, enabled: Option<bool>, minutes: Option<u16>) -> Result<bool, String> {
+fn update(
+    app: &AppHandle,
+    enabled: Option<bool>,
+    minutes: Option<u16>,
+    battery: bool,
+) -> Result<bool, String> {
     bind(app);
     let result = {
         let mut lease = REQUEST.lock();
         let enable = enabled.unwrap_or(lease.request.is_none());
         if !enable {
             lease.stop(EndReason::Manual);
-            Ok(false)
+            lease.battery_restore_error.clone().map_or(Ok(false), Err)
         } else {
-            lease.begin(minutes, Instant::now()).map(|deadline| {
-                if let Some(deadline) = deadline {
-                    let app = app.clone();
-                    let generation = lease.generation;
-                    lease.timer = Some(tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep_until(deadline.into()).await;
-                        let expired = REQUEST.lock().expire(generation, Instant::now());
-                        if expired {
-                            publish(&app, false);
-                        }
-                    }));
-                }
-                true
-            })
+            lease
+                .begin(minutes, Instant::now(), battery)
+                .map(|deadline| {
+                    if let Some(deadline) = deadline {
+                        let app = app.clone();
+                        let generation = lease.generation;
+                        lease.timer = Some(tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep_until(deadline.into()).await;
+                            let expired = REQUEST.lock().expire(generation, Instant::now());
+                            if expired {
+                                publish(&app, false);
+                            }
+                        }));
+                    }
+                    true
+                })
         }
     };
     publish(app, result.is_err());
@@ -240,13 +319,13 @@ fn update(app: &AppHandle, enabled: Option<bool>, minutes: Option<u16>) -> Resul
 }
 
 pub(crate) fn toggle_from_tray(app: &AppHandle) {
-    if let Err(error) = update(app, None, None) {
+    if let Err(error) = update(app, None, None, false) {
         crate::log_warn!("AWAKE", "{error}");
     }
 }
 
 pub(crate) fn start_timed_from_tray(app: &AppHandle, minutes: u16) {
-    if let Err(error) = update(app, Some(true), Some(minutes)) {
+    if let Err(error) = update(app, Some(true), Some(minutes), false) {
         crate::log_warn!("AWAKE", "{error}");
     }
 }
@@ -286,12 +365,17 @@ pub fn set_background_awake(
     window: tauri::WebviewWindow,
     enable: bool,
     minutes: Option<u16>,
+    battery_session: Option<bool>,
 ) -> Result<bool, String> {
-    use tauri::Manager;
     if window.label() != "main" {
         super::manager::authorize(&window, true)?;
     }
-    update(window.app_handle(), Some(enable), minutes)
+    update(
+        window.app_handle(),
+        Some(enable),
+        minutes,
+        battery_session.unwrap_or(false),
+    )
 }
 
 #[cfg(test)]
@@ -314,16 +398,17 @@ mod tests {
     fn superseded_timer_cannot_release_new_request_and_invalid_duration_preserves_it() {
         let now = Instant::now();
         let mut lease = Lease::new();
-        let original = lease.begin(Some(1), now).unwrap();
+        let original = lease.begin(Some(1), now, false).unwrap();
         let old_generation = lease.generation;
         let original_request = lease.request.as_ref().unwrap().as_raw_handle();
-        let extended = lease.begin(Some(MAX_MINUTES), now).unwrap();
+        let extended = lease.begin(Some(MAX_MINUTES), now, false).unwrap();
         assert_ne!(
             lease.request.as_ref().unwrap().as_raw_handle(),
             original_request
         );
-        assert!(lease.begin(Some(0), now).is_err());
-        assert!(lease.begin(Some(MAX_MINUTES + 1), now).is_err());
+        assert!(lease.begin(Some(0), now, false).is_err());
+        assert!(lease.begin(Some(MAX_MINUTES + 1), now, false).is_err());
+        assert!(lease.begin(None, now, true).is_err());
         let current_generation = lease.generation;
         assert!(!lease.expire(old_generation, original.unwrap()));
         assert!(!lease.expire(current_generation, original.unwrap()));
@@ -339,7 +424,7 @@ mod tests {
     fn sleep_ends_the_lease_without_restart_and_dc_warning_is_not_a_success_claim() {
         let mut lease = Lease::new();
         assert!(!lease.stop(EndReason::SystemSleep));
-        lease.begin(None, Instant::now()).unwrap();
+        lease.begin(None, Instant::now(), false).unwrap();
         let before = lease.status(Supply::Battery, Some(true));
         assert!(before.limited_on_battery && before.enabled);
         assert!(lease.stop(EndReason::SystemSleep));
@@ -377,13 +462,13 @@ mod tests {
             "existing matching request; leave it undisturbed"
         );
         let mut lease = Lease::new();
-        lease.begin(None, Instant::now()).unwrap();
+        lease.begin(None, Instant::now(), false).unwrap();
         assert_eq!(matching_sections(), ["SYSTEM"]);
         let handle = lease.request.as_ref().unwrap().as_raw_handle();
         // Shorten the fixture's starting age; release only after the real
         // monotonic deadline passes. No OS plan or sleep state is changed.
         let deadline = lease
-            .begin(Some(1), Instant::now() - Duration::from_secs(55))
+            .begin(Some(1), Instant::now() - Duration::from_secs(55), false)
             .unwrap()
             .unwrap();
         assert_ne!(lease.request.as_ref().unwrap().as_raw_handle(), handle);

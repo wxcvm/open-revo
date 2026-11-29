@@ -387,6 +387,7 @@ fn run_hardware() {
         ])
         .setup(move |app| {
             crate::system::boot_trace::open_primary_boot_log();
+            crate::system::background_awake::bind(app.handle());
             match app.path().app_local_data_dir() {
                 Ok(dir) => crate::system::resources::start(dir.join("resource-history-v1")),
                 Err(error) => crate::log_warn!("RESOURCES", "Resource history directory unavailable: {error}"),

@@ -21,8 +21,11 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
     await page.addInitScript(() => {
       const callbacks = new Map();
       let listener, next = 0, active = false, attempts = 0, remaining = null, duration = null, ended = null, battery = false;
+      let batterySession = false, batteryConfirmed = false, restoreError = null;
       const status = () => ({ enabled: active, remaining_ms: remaining, duration_minutes: duration, end_reason: ended,
-        power_source: battery ? 'battery' : 'ac', modern_standby: true, limited_on_battery: battery });
+        power_source: battery ? 'battery' : 'ac', modern_standby: true, limited_on_battery: battery && !batteryConfirmed,
+        battery_available: true, battery_session: batterySession, battery_confirmed: batteryConfirmed,
+        battery_restore_error: restoreError });
       window.__TAURI_INTERNALS__ = {
         transformCallback(callback) { callbacks.set(++next, callback); return next; },
         unregisterCallback(id) { callbacks.delete(id); },
@@ -37,12 +40,20 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           remaining = args.enable && args.minutes ? args.minutes * 60000 : null;
           duration = args.enable ? args.minutes : null;
           ended = args.enable ? null : 'manual';
+          batterySession = batteryConfirmed = args.enable && args.batterySession === true;
+          window.appliedBatterySession = args.batterySession;
+          if (!args.enable) restoreError = null;
           window.appliedMinutes = args.minutes;
           return active;
         },
       };
       window.emitFromTray = (value, reason = null, dc = false) => {
         active = value; remaining = null; duration = null; ended = reason; battery = dc;
+        callbacks.get(listener)({ payload: status() });
+      };
+      window.changeBatteryReadback = (confirmed, recoveryError = null) => {
+        batteryConfirmed = confirmed; restoreError = recoveryError;
+        if (restoreError) { active = false; batterySession = false; }
         callbacks.get(listener)({ payload: status() });
       };
     });
@@ -81,7 +92,29 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
     await page.getByText(/系统进入过睡眠，已停止/).waitFor();
     await page.getByText(/Windows 仍可能在 5 分钟后撤销请求/).waitFor();
     assert.equal(await duration.isDisabled(), false);
-    console.log('PASS background awake: confirmed start, failure surfaces, explicit renewal, S0 DC warning and sleep sync');
+    await duration.selectOption('0');
+    const battery = page.getByRole('checkbox', { name: '限时电池任务' });
+    await battery.check();
+    assert.equal(await duration.inputValue(), '30');
+    assert.equal(await duration.locator('option[value="0"]').evaluate(option => option.disabled), true);
+    await page.evaluate(() => { window.finishRequest = undefined; });
+    await button.click();
+    await page.waitForFunction(() => typeof window.finishRequest === 'function');
+    await page.evaluate(() => window.finishRequest());
+    await page.getByText(/已从 Windows 读回/).waitFor();
+    assert.equal(await page.evaluate(() => window.appliedBatterySession), true);
+    assert.equal(await duration.isDisabled(), true);
+    assert.equal(await renew.count(), 0);
+    await page.evaluate(() => window.changeBatteryReadback(false));
+    await page.getByText(/电池保活效果未确认/).waitFor();
+    await page.evaluate(() => window.changeBatteryReadback(false, '测试恢复失败'));
+    await page.getByText(/电池睡眠设置恢复待处理/).waitFor();
+    await page.evaluate(() => { window.finishRequest = undefined; });
+    await page.getByRole('button', { name: '重试恢复' }).click();
+    await page.waitForFunction(() => typeof window.finishRequest === 'function');
+    await page.evaluate(() => window.finishRequest());
+    await page.getByRole('button', { name: '重试恢复' }).waitFor({ state: 'hidden' });
+    console.log('PASS background awake: confirmed start, error, explicit renewal, S0 sleep sync, finite battery opt-in, policy drift and recovery retry');
   } finally {
     if (browser) await browser.close();
     await dev.close();

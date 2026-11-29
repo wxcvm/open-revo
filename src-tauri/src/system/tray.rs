@@ -76,11 +76,14 @@ pub fn update_tray_fan_boost(enabled: bool) {
     }
 }
 
-pub(crate) fn update_background_awake(status: super::background_awake::AwakeStatus, failed: bool) {
+pub(crate) fn update_background_awake(status: &super::background_awake::AwakeStatus, failed: bool) {
     use super::background_awake::EndReason;
     if let Some(item) = AWAKE_MENU_ITEM.get() {
         let _ = item.set_checked(status.enabled);
-        let label = if failed { "后台任务保活（请求失败）" }
+        let label = if status.battery_restore_error.is_some() { "后台任务保活（睡眠时限恢复待处理）" }
+            else if failed { "后台任务保活（请求失败）" }
+            else if status.battery_session && status.battery_confirmed { "后台任务保活（限时电池任务）" }
+            else if status.battery_session { "后台任务保活（电池时限已变化）" }
             else if status.enabled && status.limited_on_battery { "后台任务保活（S0 电池限制）" }
             else if status.enabled && status.duration_minutes.is_some() { "后台任务保活（定时中）" }
             else if status.enabled { "后台任务保活（持续）" }
@@ -104,7 +107,7 @@ pub(crate) fn build_background_awake_items(
     let timed = Submenu::with_items(app, "定时保活", true, &[&awake_30, &awake_120, &awake_480])?;
     let _ = AWAKE_MENU_ITEM.set(item.clone());
     super::background_awake::bind(app);
-    update_background_awake(super::background_awake::get_background_awake_status(), false);
+    update_background_awake(&super::background_awake::get_background_awake_status(), false);
     Ok((item, timed))
 }
 
