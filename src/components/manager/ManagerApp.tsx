@@ -6,7 +6,6 @@ import { bytes, bps, percent } from '../monitor/ResourceChart';
 import type { Minute } from '../monitor/ResourceChart';
 import { StorageView } from './StorageView';
 import { QuickControls } from './QuickControls';
-import { TaskManagerGuard } from './TaskManagerGuard';
 import { JobNotice, MaintenanceView, useMaintenance } from './MaintenanceView';
 import { ToolsView } from './ToolsView';
 import { SmartCleanup } from './SmartCleanup';
@@ -399,8 +398,8 @@ export function ManagerApp() {
           <HealthView health={health} navigate={navigate} /><SmartCleanup /><SessionControls session={session} /><QuickControls /></div></>}
       {page === 'protection' && <MaintenanceView open={open} />}
       {page === 'storage' && <StorageView volumes={health.data?.volumes ?? []} job={job} setJob={setJob} open={open} preview={a => void prepare(a)} />}
-      {page === 'resources' && <><TaskManagerGuard /><ResourceOverview onCloseProcess={process => void prepare({ kind: 'close', process })}
-        onTrimProcess={process => void prepare({ kind: 'trim', process })} /></>}
+      {page === 'resources' && <ResourceOverview onCloseProcess={process => void prepare({ kind: 'close', process })}
+        onTrimProcess={process => void prepare({ kind: 'trim', process })} />}
       {page === 'startup' && <StartupView open={open} generation={version} preview={a => void prepare(a)} />}
       {page === 'apps' && <AppsView open={open} />}
       {page === 'tools' && <ToolsView />}

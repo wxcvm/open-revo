@@ -8,8 +8,6 @@ mod quick_controls;
 mod smart;
 mod startup;
 mod storage;
-pub(crate) mod taskmgr_guard;
-mod taskmgr_policy;
 mod volume_overview;
 mod win;
 
