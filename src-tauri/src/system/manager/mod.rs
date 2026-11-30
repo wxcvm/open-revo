@@ -2,9 +2,14 @@
 //! and accepts only server-owned scan/preview item identifiers for writes.
 pub(crate) mod handoff;
 mod inventory;
+mod maintenance;
+mod popups;
 mod quick_controls;
+mod smart;
 mod startup;
 mod storage;
+pub(crate) mod taskmgr_guard;
+mod taskmgr_policy;
 mod volume_overview;
 mod win;
 
@@ -36,6 +41,7 @@ use std::{
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const LABEL: &str = "pc-manager";
+const TOOLBAR: &str = "pc-manager-toolbar";
 const TTL: Duration = Duration::from_secs(600);
 
 fn serial() -> u64 {
@@ -48,7 +54,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn is_manager_page(url: &tauri::Url) -> bool {
+fn is_manager_origin(url: &tauri::Url) -> bool {
     let local = if cfg!(feature = "custom-protocol") {
         matches!(
             (url.scheme(), url.host_str(), url.port()),
@@ -60,7 +66,13 @@ fn is_manager_page(url: &tauri::Url) -> bool {
             ("http", Some("localhost"), Some(1420))
         )
     };
-    local && url.path() == "/manager.html" && url.query().is_none()
+    local && url.path() == "/manager.html"
+}
+fn is_manager_page(url: &tauri::Url) -> bool {
+    is_manager_origin(url) && url.query().is_none()
+}
+fn is_toolbar_page(url: &tauri::Url) -> bool {
+    is_manager_origin(url) && url.query() == Some("toolbar=1")
 }
 pub(crate) fn authorize(w: &WebviewWindow, visible: bool) -> Result<usize, String> {
     if w.label() != LABEL || !w.url().ok().is_some_and(|url| is_manager_page(&url)) {
@@ -68,6 +80,17 @@ pub(crate) fn authorize(w: &WebviewWindow, visible: bool) -> Result<usize, Strin
     }
     if visible && (!w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true)) {
         return Err("先打开管理中心窗口".into());
+    }
+    Ok(w.hwnd().map_err(win::error)?.0 as usize)
+}
+pub(crate) fn authorize_tools(w: &WebviewWindow) -> Result<usize, String> {
+    if w.label() != TOOLBAR {
+        return authorize(w, true);
+    }
+    if !w.url().ok().is_some_and(|url| is_toolbar_page(&url))
+        || !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true)
+    {
+        return Err("请从可见的 OpenRevo 桌面工具栏操作。".into());
     }
     Ok(w.hwnd().map_err(win::error)?.0 as usize)
 }
@@ -112,6 +135,9 @@ pub(crate) async fn manager_hardware_panel(
         super::window::request_main_window(&app, super::window::MainWindowMode::Preferred);
         return Ok(());
     }
+    if maintenance::running() {
+        return Err("Windows 维护仍在进行，暂不切换进程。".into());
+    }
     blocking(move || handoff::launch(owner)).await?;
     app.exit(0);
     Ok(())
@@ -122,7 +148,7 @@ pub(crate) async fn manager_quick_controls(
     window: WebviewWindow,
     session: tauri::State<'_, super::desktop_session::Session>,
 ) -> Result<quick_controls::Snapshot, String> {
-    authorize(&window, true)?;
+    authorize_tools(&window)?;
     let hardware = session.hardware;
     blocking(move || quick_controls::read(hardware)).await
 }
@@ -133,7 +159,7 @@ pub(crate) async fn manager_set_quick_control(
     session: tauri::State<'_, super::desktop_session::Session>,
     action: quick_controls::Action,
 ) -> Result<quick_controls::Snapshot, String> {
-    authorize(&window, true)?;
+    authorize_tools(&window)?;
     let hardware = session.hardware;
     blocking(move || quick_controls::apply(action, hardware)).await
 }
@@ -173,8 +199,116 @@ pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn manager_health(window: WebviewWindow) -> Result<inventory::Health, String> {
-    authorize(&window, true)?;
+    authorize_tools(&window)?;
     blocking(inventory::health).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Tool {
+    Calculator,
+    Capture,
+    TaskManager,
+    DefaultApps,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ToolAction {
+    OpenToolbar,
+    OpenManager,
+    Launch { tool: Tool },
+}
+
+async fn show_toolbar(app: &tauri::AppHandle) -> Result<(), String> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    let _lock = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    if let Some(window) = app.get_webview_window(TOOLBAR) {
+        window.unminimize().map_err(win::error)?;
+        window.show().map_err(win::error)?;
+        return window.set_focus().map_err(win::error);
+    }
+    WebviewWindowBuilder::new(app, TOOLBAR, WebviewUrl::App("manager.html?toolbar=1".into()))
+        .title("OpenRevo 桌面工具栏")
+        .inner_size(540.0, 252.0)
+        .min_inner_size(400.0, 210.0)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .incognito(true)
+        .devtools(false)
+        .on_navigation(is_toolbar_page)
+        .build()
+        .map_err(win::error)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn manager_tools(window: WebviewWindow, app: tauri::AppHandle, action: ToolAction) -> Result<(), String> {
+    let owner = authorize_tools(&window)?;
+    match action {
+        ToolAction::OpenToolbar => show_toolbar(&app).await,
+        ToolAction::OpenManager => {
+            if window.label() == TOOLBAR { window.hide().map_err(win::error)?; }
+            show(&app).await
+        }
+        ToolAction::Launch { tool } => {
+            let key = match tool {
+                Tool::Calculator => "calculator",
+                Tool::Capture => "capture",
+                Tool::TaskManager => "task_manager",
+                Tool::DefaultApps => "default_apps",
+            };
+            blocking(move || {
+                win::verify_account()?;
+                win::shell_page(owner, key)
+            }).await
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn manager_popups(window: WebviewWindow, action: Option<popups::Action>) -> Result<popups::Snapshot, String> {
+    authorize(&window, true)?;
+    blocking(move || win::as_user(|| popups::snapshot(action))).await
+}
+#[tauri::command]
+pub(crate) async fn manager_associations(window: WebviewWindow) -> Result<Vec<win::Association>, String> {
+    authorize(&window, true)?;
+    blocking(|| win::as_user(win::associations)).await
+}
+
+#[tauri::command]
+pub(crate) async fn manager_smart_cleanup(
+    window: WebviewWindow, action: Option<smart::Action>
+) -> Result<smart::Status, String> {
+    let owner = authorize(&window, true)?;
+    blocking(move || smart::control(owner, action)).await
+}
+
+pub(crate) fn release_session_features() {
+    smart::stop();
+    popups::release();
+}
+#[tauri::command]
+pub(crate) async fn manager_protection(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    authorize(&window, true)?;
+    blocking(maintenance::protection).await
+}
+#[tauri::command]
+pub(crate) fn manager_maintenance_status(
+    window: WebviewWindow,
+    lane: maintenance::Lane,
+) -> Result<Option<maintenance::Job>, String> {
+    authorize(&window, true)?;
+    Ok(maintenance::status(lane))
+}
+#[tauri::command]
+pub(crate) fn manager_maintenance_start(
+    window: WebviewWindow,
+    action: maintenance::Request,
+) -> Result<maintenance::Job, String> {
+    let owner = authorize(&window, true)?;
+    maintenance::launch(owner, action)
 }
 #[tauri::command]
 pub(crate) async fn manager_inventory(
@@ -292,13 +426,16 @@ pub(crate) async fn manager_reveal(
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Cleanup { job_id: u64, ids: Vec<u64> },
+    RecycleReviewed { job_id: u64, row_id: u64 },
     Startup { id: String, restore: bool },
     Close { process: String },
+    Trim { process: String },
 }
 enum Planned {
     Cleanup(Vec<storage::Candidate>),
     Startup(startup::Entry, bool),
     Close(u32, u64, String),
+    Trim(u32, u64, String),
 }
 struct Pending {
     time: Instant,
@@ -325,12 +462,17 @@ pub struct Preview {
 fn make_preview(action: Action) -> win::Outcome<Preview> {
     let action = match action {
         Action::Cleanup { job_id, ids } => Planned::Cleanup(storage::candidates(job_id, &ids)?),
+        Action::RecycleReviewed { job_id, row_id } => Planned::Cleanup(vec![storage::reviewed_candidate(job_id, row_id)?]),
         Action::Startup { id, restore } => {
             Planned::Startup(startup::lookup(&id, restore)?, restore)
         }
         Action::Close { process } => {
             let (p, time) = win::close_stamp(&process).ok_or("进程没有完整的创建时间")?;
             Planned::Close(p, time, win::close_preview(p, time)?)
+        }
+        Action::Trim { process } => {
+            let (p, time) = win::close_stamp(&process).ok_or("进程没有完整的创建时间")?;
+            Planned::Trim(p, time, win::close_preview(p, time)?)
         }
     };
     let id = serial();
@@ -368,6 +510,13 @@ fn make_preview(action: Action) -> win::Outcome<Preview> {
             vec![format!("{name} (PID {p})")],
             None,
             "只发送正常关闭请求，应用可能提示保存、留在后台或拒绝；不强制结束。",
+        ),
+        Planned::Trim(p, _, name) => (
+            "trim",
+            "整理所选进程的物理驻留",
+            vec![format!("{name} (PID {p})")],
+            None,
+            "应用继续运行，私有提交不变；重新读取页面时占用可能回升。不是系统缓存清空。",
         ),
     };
     let mut queue = previews().lock();
@@ -483,6 +632,10 @@ fn apply(owner: usize, id: u64) -> win::Outcome<Receipt> {
             "close",
             format!("请求正常关闭 {name} (PID {pid})。请留意应用的保存提示。"),
         ),
+        Planned::Trim(pid, _, name) => (
+            "trim",
+            format!("整理 {name} (PID {pid}) 的物理工作集？应用可能暂时变慢，私有提交不变。"),
+        ),
     };
     let mut out = Receipt {
         id,
@@ -546,6 +699,15 @@ fn apply(owner: usize, id: u64) -> win::Outcome<Receipt> {
                     Ok(true) => ItemResult::new(name, "done", "进程已经退出"),
                     Ok(false) => ItemResult::new(name, "pending", "已发出关闭请求；该进程仍在运行"),
                     Err(e) => ItemResult::new(name, "skipped", e),
+                });
+            }
+            Planned::Trim(pid, time, name) => {
+                let name = format!("{name} (PID {pid})");
+                out.rows.push(match win::trim_app(pid, time) {
+                    Ok((before, after)) => ItemResult::new(name, "done", format!(
+                        "该进程工作集 {:.1} → {:.1} MiB。是两次实测读数，不等于系统可用内存增加。",
+                        before as f64 / 1_048_576.0, after as f64 / 1_048_576.0)),
+                    Err(e) => ItemResult::new(name, "unverified", e),
                 });
             }
         }

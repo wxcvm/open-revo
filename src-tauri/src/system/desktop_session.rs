@@ -131,6 +131,16 @@ pub(crate) fn run(background: bool) {
             manager::manager_quick_controls,
             manager::manager_set_quick_control,
             manager::manager_health,
+            manager::taskmgr_guard::get_taskmgr_guard_status,
+            manager::taskmgr_guard::set_taskmgr_guard_enabled,
+            manager::taskmgr_guard::check_taskmgr_guard,
+            manager::manager_protection,
+            manager::manager_maintenance_status,
+            manager::manager_maintenance_start,
+            manager::manager_tools,
+            manager::manager_popups,
+            manager::manager_associations,
+            manager::manager_smart_cleanup,
             manager::manager_inventory,
             manager::manager_startup,
             manager::manager_shell,
@@ -192,6 +202,7 @@ pub(crate) fn run(background: bool) {
         }
         RunEvent::Exit => {
             background_awake::release();
+            manager::release_session_features();
             resources::flush_on_exit();
         }
         _ => {}

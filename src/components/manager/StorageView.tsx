@@ -180,7 +180,7 @@ export function StorageView({ volumes, job, setJob, open, preview }: {
     </section>
     <section className="resource-panel">
       <div className="resource-line"><h3><Trash2 size={18} /> 清理预览</h3><button className="toggle-btn" onClick={() => open('recycle')}>打开回收站</button></div>
-      <p>候选范围：超过七天的临时文件类型，以及已关闭的 Edge、Chrome、Brave 已知缓存。选中后移入回收站，不会直接释放磁盘容量。</p>
+      <p>候选范围：超过七天的当前用户临时文件、受支持的浏览器缓存和 DirectX 着色器缓存。浏览器仍在运行时跳过。选中后移入回收站，不会直接释放磁盘容量。</p>
       <button className="toggle-btn" disabled={!ready} onClick={() => void start({ kind: 'cleanup' })}>扫描可回收项目</button>
     </section>
     {error && <p className="manager-error" role="alert">{error}</p>}
@@ -210,7 +210,7 @@ export function StorageView({ volumes, job, setJob, open, preview }: {
         {effectiveSection === 'tree' && offset === 0 && <SpaceMap rows={rows} total={stats.allocated} reveal={reveal} />}
         {effectiveSection === 'duplicates' && <p>{job.duplicates_requested === false ?
           '本轮只读元数据。勾选「同时校验重复文件内容」再扫描，即可验证相同尺寸的候选文件。' :
-          '同组条目同长度、完整 SHA‑256 一致；同文件的多个硬链接不组成重复组。'}</p>}
+          '同组条目同长度、完整 SHA‑256 一致；只手动回收指定文件，不批量推断该保留哪份。'}</p>}
         {effectiveSection === 'cleanup' && <div className="resource-actions">
           <b>已选 {chosen.length} 项（每次最多 200 项）</b>
           <button className="toggle-btn" disabled={!rows.length || paging}
@@ -226,7 +226,9 @@ export function StorageView({ volumes, job, setJob, open, preview }: {
               <label><input type="checkbox" aria-label={'选择 ' + basename(r.path)} checked={chosen.includes(r.id)} onChange={() => toggle(r.id)} /> {basename(r.path)}</label> : basename(r.path)}
               <small>{r.group ? '重复组 ' + r.group + ' · ' : r.count > 1 ? r.count + ' 个文件 · ' : ''}{r.path}</small></td>
             <td>{bytes(r.logical)}</td><td>{bytes(r.allocated)}</td>
-            <td><button type="button" onClick={() => reveal(r)}>在资源管理器定位</button></td>
+            <td><div className="resource-actions"><button type="button" onClick={() => reveal(r)}>在资源管理器定位</button>
+              {job.reviewed_recycle && jobId != null && (effectiveSection === 'largest' || effectiveSection === 'duplicates') &&
+                <button type="button" onClick={() => preview({ kind: 'recycle_reviewed', job_id: jobId, row_id: r.id })}>预览回收此文件</button>}</div></td>
           </tr>)}</tbody></table></div>}
         {total > 40 && <div className="resource-actions">
           <button className="toggle-btn" disabled={offset === 0 || paging} onClick={() => setOffset(o => o - 40)}>上一页</button>

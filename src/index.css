@@ -4036,6 +4036,34 @@ body,
 .manager-quick-card small { display: block; color: var(--text-muted); margin-block-start: 7px; }
 .manager-quick-level { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .manager-quick-level input { max-inline-size: 110px; accent-color: var(--color-brand); }
+.manager-toolbar {
+  height: 100vh;
+  overflow: auto;
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  padding: 12px;
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+}
+.manager-toolbar h3, .manager-toolbar .toggle-btn { display: inline-flex; align-items: center; gap: 5px; }
+.manager-toolbar h3 { margin: 0; }
+.manager-toolbar small, .manager-tool-list small { color: var(--text-muted); }
+.manager-toolbar .awake-switch-wrap { width: 100%; min-width: 0; }
+.manager-tool-list { display: grid; gap: 7px; list-style: none; padding: 0; }
+.manager-tool-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-lg);
+  background: var(--surface-pill);
+}
+.manager-tool-list small { display: block; overflow-wrap: anywhere; }
+[data-theme="mono"] .manager-toolbar { background: var(--surface-base, var(--surface-overlay)); }
 .manager-nav { display: flex; flex-wrap: wrap; gap: 7px; padding-block: 10px; border-bottom: 1px solid var(--border-medium); }
 .manager-nav button, .manager-shell .toggle-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: normal; }
 .manager-content { flex: 1; overflow: auto; min-height: 0; min-width: 0; padding-block: 15px 28px; }

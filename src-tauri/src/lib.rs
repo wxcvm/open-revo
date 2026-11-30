@@ -136,6 +136,16 @@ fn run_hardware() {
             crate::system::manager::manager_quick_controls,
             crate::system::manager::manager_set_quick_control,
             crate::system::manager::manager_health,
+            crate::system::manager::taskmgr_guard::get_taskmgr_guard_status,
+            crate::system::manager::taskmgr_guard::set_taskmgr_guard_enabled,
+            crate::system::manager::taskmgr_guard::check_taskmgr_guard,
+            crate::system::manager::manager_protection,
+            crate::system::manager::manager_maintenance_status,
+            crate::system::manager::manager_maintenance_start,
+            crate::system::manager::manager_tools,
+            crate::system::manager::manager_popups,
+            crate::system::manager::manager_associations,
+            crate::system::manager::manager_smart_cleanup,
             crate::system::manager::manager_inventory,
             crate::system::manager::manager_startup,
             crate::system::manager::manager_shell,
@@ -547,6 +557,7 @@ fn run_hardware() {
             }
             if let tauri::RunEvent::Exit = event {
                 crate::system::background_awake::release();
+                crate::system::manager::release_session_features();
                 crate::system::resources::flush_on_exit();
                 crate::hal::adlx::service::shutdown();
                 let _ = crate::system::display_policy::follow_system();

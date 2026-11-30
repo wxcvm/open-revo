@@ -13,18 +13,25 @@ switch ($env:OPENREVO_MANAGER_QUERY) {
             foreach ($p in @(Get-ItemProperty -Path $path -ErrorAction SilentlyContinue)) {
                 if (!$p.DisplayName -or $p.SystemComponent -eq 1) { continue }
                 $scope = if ($path.StartsWith('HKCU')) { 'user' } else { 'machine' }
+                $key = $null
+                if ($p.WindowsInstaller -eq 1 -and $p.NoRemove -ne 1 -and $p.PSChildName -match '^\{[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\}$') {
+                    $msiScope = if ($path.Contains('WOW6432Node')) { 'machine32' } else { $scope }
+                    $key = 'msi:{0}:{1}' -f $msiScope, $p.PSChildName
+                }
                 $rows.Add(@{
                     name = [string]$p.DisplayName
                     publisher = [string]$p.Publisher
                     version = [string]$p.DisplayVersion
                     kind = 'desktop'
                     scope = $scope
+                    removal_key = $key
                 })
             }
         }
         try {
             foreach ($p in (Get-AppxPackage | Where-Object { !$_.IsFramework -and !$_.IsResourcePackage })) {
-                $rows.Add(@{name=[string]$p.Name; publisher=[string]$p.PublisherId; version=[string]$p.Version; kind='msix'; scope='user'})
+                $key = if (!$p.NonRemovable -and !$p.IsDevelopmentMode) { 'msix:' + $p.PackageFullName } else { $null }
+                $rows.Add(@{name=[string]$p.Name; publisher=[string]$p.PublisherId; version=[string]$p.Version; kind='msix'; scope='user'; removal_key=$key})
             }
         } catch {
             $warnings.Add('AppX inventory unavailable; showing registered packaged Start apps where available: ' + $_.Exception.Message)

@@ -9,7 +9,7 @@ export type WindowsInventory<T> = { rows: T[]; warnings: string[] };
 export type Startup = {
   id?: string; name: string; source: string; detail: string; state: string; action?: 'disable' | 'restore';
 };
-export type AppInfo = { name: string; publisher: string; version: string; kind: 'desktop' | 'msix' | 'start_msix'; scope: string };
+export type AppInfo = { name: string; publisher: string; version: string; kind: 'desktop' | 'msix' | 'start_msix'; scope: string; removal_key?: string | null };
 export type WindowsEvent = {
   time_ms: number; kind: string; source: string; event_id: number; record: number; detail: string;
 };
@@ -46,13 +46,15 @@ export type ScanRow = {
 export type Scan = {
   id: number; kind: 'space' | 'cleanup'; state: 'running' | 'canceling' | 'canceled' | 'partial' | 'complete' | 'failed';
   scope: string; volume?: Volume | null; overview?: VolumeOverview | null; duplicates_requested?: boolean; notes: string[]; error?: string | null; total: number[];
+  reviewed_recycle?: boolean;
   progress: { files: number; skipped: number; logical: number; allocated: number };
   stats?: { files: number; logical: number; allocated: number; skipped: number; aliases: number;
     unknown_allocation: number; uncategorized: number; cleanup_limited: boolean; duplicates_limited: boolean } | null;
 };
 export type Action = { kind: 'cleanup'; job_id: number; ids: number[] }
+  | { kind: 'recycle_reviewed'; job_id: number; row_id: number }
   | { kind: 'startup'; id: string; restore: boolean }
-  | { kind: 'close'; process: string };
+  | { kind: 'close' | 'trim'; process: string };
 export type Preview = { id: number; kind: string; caption: string; items: string[]; selected_bytes: number | null; recovery: string };
 export type ItemResult = { item: string; status: 'done' | 'skipped' | 'unverified' | 'pending'; detail: string };
 export type Receipt = {
@@ -60,6 +62,40 @@ export type Receipt = {
   volumes: { root: string; free_before: number | null; free_after: number | null }[];
 };
 export type ShellPage = 'apps' | 'startup' | 'storage' | 'update' | 'security' | 'recycle';
+export type MaintenanceLane = 'protection' | 'updates' | 'install' | 'apps';
+export type MaintenanceRequest = { kind: 'defender_scan'; full: boolean } | { kind: 'defender_signatures' }
+  | { kind: 'find_updates' } | { kind: 'install_updates'; catalog: number; keys: string[] }
+  | { kind: 'uninstall'; key: string; name: string };
+export type MaintenanceJob<T> = {
+  id: number; state: 'running' | 'complete' | 'canceled' | 'failed'; started_ms: number;
+  finished_ms: number | null; result: T | null; error: string | null;
+};
+export type Protection = {
+  enabled: boolean | null; realtime: boolean | null; mode: string; version: string;
+  signature_ms: number | null; quick_start_ms: number | null; quick_end_ms: number | null;
+  full_start_ms: number | null; full_end_ms: number | null;
+  threats: { name: string; id: string; executed: boolean }[] | null; warning: string | null;
+};
+export type ProtectionResult = { accepted?: boolean; scan_type?: 'QuickScan' | 'FullScan'; requested_ms?: number; before?: string; after?: string };
+export type UpdateCatalog = {
+  total: number; code: number; warning_count: number;
+  rows: { key: string; title: string; kb: string[]; max_bytes: number; downloaded: boolean; installable: boolean; block: string }[];
+};
+export type InstallResult = {
+  reboot_required: boolean; rows: { key: string; title: string; state: string; code: number | null; hresult?: string }[];
+};
+export type RemovalResult = { name: string; removed: boolean; reboot_required: boolean; code: number };
+export type Tool = 'calculator' | 'capture' | 'task_manager' | 'default_apps';
+export type ToolAction = { kind: 'open_toolbar' | 'open_manager' } | { kind: 'launch'; tool: Tool };
+export type PopupRow = { id: number; title: string; app: string; class: string; expires_ms: number | null };
+export type Popups = { visible: PopupRow[]; paused: PopupRow[]; rules: PopupRow[]; problem: string | null };
+export type PopupAction = { kind: 'pause' | 'restore' | 'stop'; id: number } | { kind: 'arm'; id: number; minutes: number };
+export type Association = { kind: string; name: string | null; prog_id: string | null };
+export type SmartAction = { kind: 'start'; minutes: number } | { kind: 'stop' };
+export type SmartStatus = {
+  active: boolean; expires_ms: number | null; next_ms: number | null;
+  last: { at_ms: number; state: string; observed: number; moved: number; skipped: number; limited: boolean; detail: string | null } | null;
+};
 
 export const manager = {
   session: () => invoke<Session>('manager_session'),
@@ -68,6 +104,13 @@ export const manager = {
   setQuickControl: (action: ControlAction) => invoke<ControlSnapshot>('manager_set_quick_control', { action }),
   saveVolume: (id: number) => invoke<Scan>('manager_save_volume_snapshot', { id }),
   health: () => invoke<Health>('manager_health'),
+  protection: () => invoke<Protection>('manager_protection'),
+  maintenance: <T>(lane: MaintenanceLane) => invoke<MaintenanceJob<T> | null>('manager_maintenance_status', { lane }),
+  startMaintenance: <T>(action: MaintenanceRequest) => invoke<MaintenanceJob<T>>('manager_maintenance_start', { action }),
+  tools: (action: ToolAction) => invoke<void>('manager_tools', { action }),
+  popups: (action?: PopupAction) => invoke<Popups>('manager_popups', { action: action ?? null }),
+  associations: () => invoke<Association[]>('manager_associations'),
+  smart: (action?: SmartAction) => invoke<SmartStatus>('manager_smart_cleanup', { action: action ?? null }),
   windows: <T>(kind: 'apps' | 'startup' | 'health' | 'events', hours?: number) =>
     invoke<T>('manager_inventory', { kind, hours }),
   startup: () => invoke<WindowsInventory<Startup>>('manager_startup'),

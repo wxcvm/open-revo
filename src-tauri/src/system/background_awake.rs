@@ -368,7 +368,7 @@ pub fn set_background_awake(
     battery_session: Option<bool>,
 ) -> Result<bool, String> {
     if window.label() != "main" {
-        super::manager::authorize(&window, true)?;
+        super::manager::authorize_tools(&window)?;
     }
     update(
         window.app_handle(),

@@ -87,8 +87,8 @@ function MemoryBreakdown({ memory: m }: { memory?: Memory }) {
 }
 
 type Sort = 'private_resident' | 'private_commit' | 'cpu_percent';
-export function ProcessList({ processes, source, sort, onSort, pick, picked, onClose }:
-{ processes: Process[]; source?: string | null; sort: Sort; onSort: (key: Sort) => void; pick: (p: Process) => void; picked?: string; onClose?: (key: string) => void }) {
+export function ProcessList({ processes, source, sort, onSort, pick, picked, onClose, onTrim }:
+{ processes: Process[]; source?: string | null; sort: Sort; onSort: (key: Sort) => void; pick: (p: Process) => void; picked?: string; onClose?: (key: string) => void; onTrim?: (key: string) => void }) {
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(30);
   const [grouped, setGrouped] = useState(true);
@@ -123,7 +123,10 @@ export function ProcessList({ processes, source, sort, onSort, pick, picked, onC
     className={(p.key != null && p.key === picked ? 'is-picked ' : '') + (child ? 'resource-process-child' : '')}>
     <td>{p.key ? <button type="button" aria-pressed={p.key === picked} title={p.name} onClick={() => pick(p)}>{p.name}</button> : p.name}</td>
     <td>{p.pid}</td><td>{bytes(p.private_resident)}</td><td>{bytes(p.private_commit)}</td><td>{percent(p.cpu_percent)}</td>
-    {onClose && <td>{p.key && <button type="button" aria-label={'预览关闭 ' + p.name + ' ' + p.pid} onClick={() => onClose(p.key!)}>预览关闭</button>}</td>}
+    {(onClose || onTrim) && <td>{p.key && <div className="resource-actions">
+      {onClose && <button type="button" aria-label={'预览关闭 ' + p.name + ' ' + p.pid} onClick={() => onClose(p.key!)}>预览关闭</button>}
+      {onTrim && <button type="button" aria-label={'整理驻留 ' + p.name + ' ' + p.pid} onClick={() => onTrim(p.key!)}>整理驻留</button>}
+    </div>}</td>}
   </tr>;
   return <section className="resource-panel" aria-label="进程用量排名">
     <div className="resource-line">
@@ -140,12 +143,12 @@ export function ProcessList({ processes, source, sort, onSort, pick, picked, onC
       <thead><tr><th scope="col">名称</th><th scope="col">PID</th>{heads.map(([key, label]) =>
         <th key={key} scope="col" aria-sort={sort === key ? 'descending' : 'none'}>
           <button type="button" onClick={() => { onSort(key); setLimit(30); }}>{label}{sort === key ? ' ↓' : ''}</button>
-        </th>)}{onClose && <th scope="col">应用操作</th>}</tr></thead>
+        </th>)}{(onClose || onTrim) && <th scope="col">应用操作</th>}</tr></thead>
       <tbody>{shown.slice(0, limit).flatMap(([key, members]) => members.length === 1 ? [row(members[0])] : [
         <tr key={key} className="resource-process-group">
           <td><button type="button" aria-expanded={expanded.includes(key)} onClick={() =>
             setExpanded(list => list.includes(key) ? list.filter(k => k !== key) : [...list, key])}>{members[0].name}（{members.length} 个进程）</button></td>
-          <td>分组</td>{heads.map(([metric]) => <td key={metric}>{cell(members, metric)}</td>)}{onClose && <td>展开后操作</td>}
+          <td>分组</td>{heads.map(([metric]) => <td key={metric}>{cell(members, metric)}</td>)}{(onClose || onTrim) && <td>展开后操作</td>}
         </tr>,
         ...(expanded.includes(key) ? members.map(p => row(p, true)) : []),
       ])}</tbody>
@@ -257,7 +260,9 @@ const modeHelp: Record<Tab, string> = {
   磁盘: '来自 Windows 物理磁盘性能计数器，显示吞吐和操作次数；不是文件、卷容量或进程 I/O。卷容量仍可在监控概览查看。',
   网络: '物理网卡总量不含虚拟接口，避免同一流量叠加；虚拟接口可单独查看。不归因到进程或连接。',
 };
-export function ResourceOverview({ onCloseProcess }: { onCloseProcess?: (key: string) => void } = {}) {
+export function ResourceOverview({ onCloseProcess, onTrimProcess }: {
+  onCloseProcess?: (key: string) => void; onTrimProcess?: (key: string) => void;
+} = {}) {
   const [tab, setTab] = useState<Tab>('内存');
   const [showHistory, setShowHistory] = useState(false);
   const [live, setLive] = useState<Live>();
@@ -363,7 +368,8 @@ export function ResourceOverview({ onCloseProcess }: { onCloseProcess?: (key: st
         {tab === '内存' && <MemoryBreakdown memory={snapshot?.memory} />}
         {tab === 'CPU' && <p>{snapshot?.logical_cpus ? `Windows 可用逻辑处理器：${snapshot.logical_cpus} 个` : '逻辑处理器数量未取得。'}</p>}
         {(tab === '内存' || tab === 'CPU') && <ProcessList key={tab}
-          processes={snapshot?.processes ?? []} source={snapshot?.process_source} sort={sort} onSort={setSort} pick={pickProcess} picked={selectedKey ?? undefined} onClose={onCloseProcess} />}
+          processes={snapshot?.processes ?? []} source={snapshot?.process_source} sort={sort} onSort={setSort} pick={pickProcess} picked={selectedKey ?? undefined}
+          onClose={onCloseProcess} onTrim={onTrimProcess} />}
         {(tab === '磁盘' || tab === '网络') && <section className="resource-panel">
           <h4>{tab === '磁盘' ? '按物理磁盘' : '按网络接口'}</h4>
           <DeviceList devices={tab === '磁盘' ? snapshot?.disks ?? [] : snapshot?.interfaces ?? []} network={tab === '网络'} pick={pick} picked={selectedKey ?? undefined} />

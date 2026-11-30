@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, AppWindow, ClipboardList, Cpu, Gauge, HardDrive, History, ListStart, ShieldCheck } from 'lucide-react';
+import { Activity, AppWindow, ClipboardList, Cpu, Gauge, HardDrive, History, ListStart, Shield, ShieldCheck, Wrench, Zap } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { ResourceOverview } from '../monitor/ResourceOverview';
 import { bytes, bps, percent } from '../monitor/ResourceChart';
 import type { Minute } from '../monitor/ResourceChart';
 import { StorageView } from './StorageView';
 import { QuickControls } from './QuickControls';
+import { TaskManagerGuard } from './TaskManagerGuard';
+import { JobNotice, MaintenanceView, useMaintenance } from './MaintenanceView';
+import { ToolsView } from './ToolsView';
+import { SmartCleanup } from './SmartCleanup';
 import { BackgroundAwakeControl } from '../overview/BackgroundAwakeSwitch';
 import { dateTime, manager, textError } from './api';
-import type { Action, AppInfo, Health, Peak, Preview, Receipt, Scan, Session, ShellPage, Startup, UpdateInfo, WindowsEvent, WindowsInventory } from './api';
+import type { Action, AppInfo, Health, Peak, Preview, Receipt, RemovalResult, Scan, Session, ShellPage, Startup, UpdateInfo, WindowsEvent, WindowsInventory } from './api';
 
 const NAV = [
   { id: 'health', title: '电脑体检', icon: ShieldCheck },
+  { id: 'protection', title: '防护与更新', icon: Shield },
   { id: 'resources', title: '资源去向', icon: Gauge },
   { id: 'storage', title: '存储与清理', icon: HardDrive },
   { id: 'startup', title: '启动项', icon: ListStart },
   { id: 'apps', title: '软件管理', icon: AppWindow },
+  { id: 'tools', title: '工具箱与弹窗', icon: Wrench },
   { id: 'timeline', title: '故障时间线', icon: Activity },
   { id: 'receipts', title: '操作记录', icon: ClipboardList },
 ] as const;
@@ -66,7 +72,7 @@ function Warnings({ items = [] }: { items?: string[] }) {
     <ul>{items.map((w, i) => <li key={i}>{w}</li>)}</ul></details> : null;
 }
 
-function HealthView({ health, open, navigate }: { health: Query<Health>; open: (p: ShellPage) => void; navigate: (p: Page) => void }) {
+function HealthView({ health, navigate }: { health: Query<Health>; navigate: (p: Page) => void }) {
   const [reload, setReload] = useState(0);
   const load = useCallback(() => manager.windows<{ updates: UpdateInfo[]; warnings: string[] }>('health'), []);
   const windows = useRead(load, reload);
@@ -97,14 +103,14 @@ function HealthView({ health, open, navigate }: { health: Query<Health>; open: (
       <section className="resource-panel manager-card">
         <h3><ShieldCheck size={18} /> Windows 防护</h3><strong>{securityText[h?.antivirus ?? 'unavailable']}</strong>
         <p>防火墙：{securityText[h?.firewall ?? 'unavailable']} · Windows 安全中心汇总</p>
-        <button className="toggle-btn" onClick={() => open('security')}>打开 Windows 安全中心</button>
+        <button className="toggle-btn" onClick={() => navigate('protection')}>查看病毒库与扫描</button>
       </section>
       <section className="resource-panel manager-card">
         <h3><History size={18} /> Windows 更新</h3><strong>{update ? dateTime(update.time_ms) : windows.loading ? '正在读取' : unavailable}</strong>
         <p>{update ? (update.title || '读取到一次安装记录') + (update.source === 'WindowsUpdateClient' ? ' · Windows 系统事件' : ' · Windows 更新历史') : '仅显示本机已安装记录，不拿历史记录推断是否已是最新版。'}</p>
         <Reading q={windows} label="Windows 更新历史" /><Warnings items={windows.data?.warnings} />
         <div className="resource-actions">
-          <button className="toggle-btn" onClick={() => open('update')}>打开 Windows 更新</button>
+          <button className="toggle-btn" onClick={() => navigate('protection')}>在线检查与安装</button>
           <button className="toggle-btn" disabled={windows.loading} onClick={() => setReload(n => n + 1)}>重读历史</button>
         </div>
       </section>
@@ -154,13 +160,19 @@ function StartupView({ open, preview, generation }: { open: (p: ShellPage) => vo
 
 function AppsView({ open }: { open: (p: ShellPage) => void }) {
   const [search, setSearch] = useState(''), [kind, setKind] = useState('all'), [limit, setLimit] = useState(60);
+  const removal = useMaintenance<RemovalResult>('apps');
+  const removed = removal.job?.result;
   const load = useCallback(() => manager.windows<WindowsInventory<AppInfo>>('apps'), []);
-  const query = useRead(load);
+  const query = useRead(load, removal.job?.finished_ms ?? 0);
   const rows = (query.data?.rows ?? []).filter(r => (kind === 'all' || r.kind === kind || (kind === 'msix' && r.kind === 'start_msix')) &&
     (r.name + ' ' + r.publisher).toLowerCase().includes(search.trim().toLowerCase()));
   return <section className="resource-panel">
     <div className="resource-line"><h3><AppWindow size={18} /> 软件管理</h3><button className="toggle-btn" onClick={() => open('apps')}>打开 Windows 卸载界面</button></div>
-    <p>查看桌面程序和当前用户的 MSIX 应用。卸载在 Windows 中选择同名项目，不以管理员权限执行软件登记的命令。</p>
+    <p>MSI 与当前用户可移除的 MSIX 可在此启动原生卸载，并回读安装记录；其他桌面卸载器留给 Windows，不运行应用登记的任意命令。</p>
+    <JobNotice {...removal} running="等待原生卸载确认或 Windows 返回结果。" />
+    {removed && <p className={removed.removed ? 'manager-notice' : 'manager-error'} role={removed.removed ? 'status' : 'alert'}>
+      {removed.name}：{removed.removed ? '对应安装记录已移除' : '未确认移除 · Windows 返回 ' + removed.code}
+      {removed.reboot_required && ' · Windows 报告需要重启完成操作'}</p>}
     <div className="resource-actions">
       <input className="resource-search" type="search" aria-label="搜索软件" placeholder="搜索名称或发布者" value={search}
         onChange={e => { setSearch(e.target.value); setLimit(60); }} />
@@ -170,10 +182,12 @@ function AppsView({ open }: { open: (p: ShellPage) => void }) {
     </div>
     <Reading q={query} label="软件清单" /><Warnings items={query.data?.warnings} />
     {!!rows.length && <div className="resource-table-wrap"><table className="resource-table manager-table">
-      <thead><tr><th scope="col">应用名称</th><th scope="col">版本</th><th scope="col">来源</th><th scope="col">范围</th></tr></thead>
+      <thead><tr><th scope="col">应用名称</th><th scope="col">版本</th><th scope="col">来源</th><th scope="col">范围</th><th scope="col">卸载</th></tr></thead>
       <tbody>{rows.slice(0, limit).map((r, i) => <tr key={r.name + '/' + i}>
         <td>{r.name}<small>{r.publisher || '发布者未登记'}</small></td><td>{r.version || '未登记'}</td>
         <td>{r.kind === 'desktop' ? '桌面安装记录' : r.kind === 'start_msix' ? '启动菜单登记的包应用' : 'MSIX'}</td><td>{r.scope === 'user' ? '当前用户' : '整机'}</td>
+        <td>{r.removal_key ? <button type="button" className="toggle-btn" disabled={removal.busy}
+          aria-label={'卸载 ' + r.name} onClick={() => r.removal_key && void removal.start({ kind: 'uninstall', key: r.removal_key, name: r.name })}>卸载</button> : 'Windows 设置'}</td>
       </tr>)}</tbody>
     </table></div>}
     {rows.length > limit && <button className="toggle-btn" onClick={() => setLimit(l => l + 60)}>显示更多（{rows.length - limit}）</button>}
@@ -240,7 +254,7 @@ function TimelineView({ navigate }: { navigate: (p: Page) => void }) {
 
 function ReceiptView({ receipt, compact }: { receipt: Receipt; compact?: boolean }) {
   const ok = receipt.rows.filter(r => r.status === 'done').length;
-  const names: Record<string, string> = { cleanup: '回收', startup: '启动项', close: '应用关闭' };
+  const names: Record<string, string> = { cleanup: '回收', smart_cleanup: '智能整理', startup: '启动项', close: '应用关闭', trim: '驻留整理' };
   return <details className="manager-receipt" open={compact || undefined}>
     <summary>{dateTime(receipt.time_ms)} · {names[receipt.kind] || receipt.kind} · {ok} / {receipt.rows.length} 项已核对</summary>
     {receipt.warning && <p role="alert">{receipt.warning}</p>}
@@ -255,9 +269,12 @@ function ReceiptView({ receipt, compact }: { receipt: Receipt; compact?: boolean
   </details>;
 }
 function Receipts({ generation, open }: { generation: number; open: (p: ShellPage) => void }) {
-  const q = useRead(manager.receipts, generation);
+  const [refresh, setRefresh] = useState(0);
+  const q = useRead(manager.receipts, generation + refresh);
   return <section className="resource-panel">
-    <div className="resource-line"><h3>本机操作记录</h3><button className="toggle-btn" onClick={() => open('recycle')}>打开 Windows 回收站</button></div>
+    <div className="resource-line"><h3>本机操作记录</h3><div className="resource-actions">
+      <button className="toggle-btn" disabled={q.loading} onClick={() => setRefresh(n => n + 1)}>刷新记录</button>
+      <button className="toggle-btn" onClick={() => open('recycle')}>打开 Windows 回收站</button></div></div>
     <p>保留最近 50 次操作。回收文件在 Windows 中恢复；自启备份在「启动项」中恢复。</p>
     <Reading q={q} label="操作记录" />{!q.loading && !q.data?.length && <p>还没有已保存的维护记录。</p>}
     {q.data?.map(r => <ReceiptView key={r.id + '/' + r.time_ms} receipt={r} />)}
@@ -304,6 +321,16 @@ export function ManagerApp() {
   };
 
   const open = (p: ShellPage) => { setError(''); void manager.shell(p).catch(e => setError(textError(e))); };
+  const startCleanup = async () => {
+    if (intent.current || scanActive) return;
+    intent.current = true;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await manager.scan({ kind: 'cleanup' });
+      if (result) { setJob(result); setPage('storage'); }
+    } catch (error) { setError(textError(error)); }
+    finally { intent.current = false; setBusy(false); }
+  };
   const prepare = async (action: Action) => {
     if (intent.current) return;
     intent.current = true;
@@ -360,11 +387,23 @@ export function ManagerApp() {
       {last && page !== 'receipts' && <ReceiptView receipt={last} compact />}
       {page === 'health' && <><div className="manager-top-action"><button className="toggle-btn" disabled={health.loading}
         onClick={() => setHealthGeneration(n => n + 1)}>刷新体检</button></div>
-        <div className="manager-stack"><SessionControls session={session} /><QuickControls /><HealthView health={health} open={open} navigate={navigate} /></div></>}
+        <div className="manager-stack">
+          <section className="resource-panel">
+            <div className="resource-line"><h3><Zap size={18} /> 快速优化</h3><div className="resource-actions">
+              <button type="button" className="toggle-btn active-indigo" disabled={busy || scanActive}
+                onClick={() => void startCleanup()}>检查可回收空间</button>
+              <button type="button" className="toggle-btn" onClick={() => navigate('resources')}>找出占用并整理</button>
+            </div></div>
+            <p>从本机读取可清理的缓存和临时文件，确认所选后再回收；进程页可针对单个应用整理物理驻留，不盲清系统缓存。</p>
+          </section>
+          <HealthView health={health} navigate={navigate} /><SmartCleanup /><SessionControls session={session} /><QuickControls /></div></>}
+      {page === 'protection' && <MaintenanceView open={open} />}
       {page === 'storage' && <StorageView volumes={health.data?.volumes ?? []} job={job} setJob={setJob} open={open} preview={a => void prepare(a)} />}
-      {page === 'resources' && <ResourceOverview onCloseProcess={process => void prepare({ kind: 'close', process })} />}
+      {page === 'resources' && <><TaskManagerGuard /><ResourceOverview onCloseProcess={process => void prepare({ kind: 'close', process })}
+        onTrimProcess={process => void prepare({ kind: 'trim', process })} /></>}
       {page === 'startup' && <StartupView open={open} generation={version} preview={a => void prepare(a)} />}
       {page === 'apps' && <AppsView open={open} />}
+      {page === 'tools' && <ToolsView />}
       {page === 'timeline' && <TimelineView navigate={navigate} />}
       {page === 'receipts' && <Receipts generation={version} open={open} />}
     </main>

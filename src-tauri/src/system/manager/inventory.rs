@@ -23,6 +23,21 @@ pub(super) fn collect(kind: &str, hours: u16) -> win::Outcome<Value> {
     if !matches!(kind, "apps" | "startup" | "events" | "health") || !matches!(hours, 1 | 24 | 168) {
         return Err("未知维护数据源".into());
     }
+    provider(
+        include_str!("inventory.ps1"),
+        kind,
+        &[("OPENREVO_MANAGER_QUERY", kind.to_owned()), ("OPENREVO_MANAGER_RANGE", hours.to_string())],
+        Duration::from_secs(18),
+    )
+}
+
+pub(super) fn provider(
+    script: &str,
+    kind: &str,
+    env: &[(&str, String)],
+    timeout: Duration,
+) -> win::Outcome<Value> {
+    win::verify_account()?;
     let powershell = win::system_dir()?.join("WindowsPowerShell/v1.0/powershell.exe");
     let mut child = Command::new(powershell)
         .args([
@@ -30,10 +45,9 @@ pub(super) fn collect(kind: &str, hours: u16) -> win::Outcome<Value> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            include_str!("inventory.ps1"),
+            script,
         ])
-        .env("OPENREVO_MANAGER_QUERY", kind)
-        .env("OPENREVO_MANAGER_RANGE", hours.to_string())
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -58,7 +72,7 @@ pub(super) fn collect(kind: &str, hours: u16) -> win::Outcome<Value> {
         let mut b = Vec::new();
         stderr.read_to_end(&mut b).map(|_| b)
     });
-    let deadline = Instant::now() + Duration::from_secs(18);
+    let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(win::error)? {
             break status;
@@ -66,7 +80,7 @@ pub(super) fn collect(kind: &str, hours: u16) -> win::Outcome<Value> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Windows 数据源 18 秒内未响应；此项没有读数".into());
+            return Err(format!("Windows 数据源 {kind} 在 {} 秒内未返回；系统操作结果未确认。", timeout.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(35));
     };

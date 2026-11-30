@@ -31,14 +31,17 @@ use windows::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
             },
             SystemInformation::GetSystemDirectoryW,
+            ProcessStatus::{EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Threading::{
                 GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-                QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
             },
         },
         UI::{
             Shell::{
-                BHID_Transfer, Common::ITEMIDLIST, FOLDERID_LocalAppData,
+                AssocQueryStringW, ASSOCF, ASSOCF_IS_PROTOCOL, ASSOCSTR, ASSOCSTR_FRIENDLYAPPNAME,
+                ASSOCSTR_PROGID, BHID_Transfer, Common::ITEMIDLIST, FOLDERID_LocalAppData,
                 FOLDERID_RecycleBinFolder, FOLDERID_Startup, FileOpenDialog, IFileOpenDialog,
                 IShellItem, ITransferSource, SHCreateItemFromParsingName, SHGetKnownFolderItem,
                 SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SHParseDisplayName,
@@ -159,6 +162,10 @@ fn desktop_token() -> Outcome<Handle> {
 
 pub(super) fn verify_account() -> Outcome<()> {
     desktop_token().map(|_| ())
+}
+
+pub(super) fn same_desktop_process(process: HANDLE) -> Outcome<()> {
+    same_account(token_for_process(process, false)?.0, desktop_token()?.0)
 }
 
 pub(super) fn as_user<T>(f: impl FnOnce() -> Outcome<T>) -> Outcome<T> {
@@ -493,12 +500,16 @@ pub(super) fn recycle(root: &Path, path: &Path, stamp: &Stamp) -> Outcome<()> {
 
 pub(super) fn shell_page(owner: usize, key: &str) -> Outcome<()> {
     let uri = match key {
-        "apps" => "ms-settings:appsfeatures",
-        "startup" => "ms-settings:startupapps",
-        "storage" => "ms-settings:storagesense",
-        "update" => "ms-settings:windowsupdate",
-        "security" => "windowsdefender:",
-        "recycle" => "shell:RecycleBinFolder",
+        "apps" => wide("ms-settings:appsfeatures"),
+        "startup" => wide("ms-settings:startupapps"),
+        "storage" => wide("ms-settings:storagesense"),
+        "update" => wide("ms-settings:windowsupdate"),
+        "security" => wide("windowsdefender:"),
+        "recycle" => wide("shell:RecycleBinFolder"),
+        "calculator" => wide(system_dir()?.join("calc.exe").as_os_str()),
+        "capture" => wide("ms-screenclip:"),
+        "task_manager" => wide(system_dir()?.join("Taskmgr.exe").as_os_str()),
+        "default_apps" => wide("ms-settings:defaultapps"),
         _ => return Err("未知的 Windows 入口".into()),
     };
     let _com = Apartment::new()?;
@@ -506,7 +517,7 @@ pub(super) fn shell_page(owner: usize, key: &str) -> Outcome<()> {
         ShellExecuteW(
             HWND(owner as _),
             PCWSTR(wide("open").as_ptr()),
-            PCWSTR(wide(uri).as_ptr()),
+            PCWSTR(uri.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -517,6 +528,35 @@ pub(super) fn shell_page(owner: usize, key: &str) -> Outcome<()> {
     } else {
         Ok(())
     }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Association {
+    kind: &'static str,
+    name: Option<String>,
+    prog_id: Option<String>,
+}
+
+pub(super) fn associations() -> Outcome<Vec<Association>> {
+    let _apartment = Apartment::new()?;
+    fn query(kind: &str, flag: ASSOCF, property: ASSOCSTR) -> Option<String> {
+        let key = wide(kind);
+        let mut buffer = [0u16; 1024];
+        let mut len = buffer.len() as u32;
+        let result = unsafe {
+            AssocQueryStringW(flag, property, PCWSTR(key.as_ptr()), PCWSTR::null(),
+                PWSTR(buffer.as_mut_ptr()), &mut len)
+        };
+        if result.0 != 0 { return None; }
+        let end = buffer.iter().position(|&ch| ch == 0)?;
+        (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
+    }
+    Ok(["http", "https", "mailto", ".pdf", ".txt", ".png", ".jpg", ".mp4", ".zip"].into_iter()
+        .map(|kind| {
+            let flag = if kind.starts_with('.') { ASSOCF(0) } else { ASSOCF_IS_PROTOCOL };
+            Association { kind, name: query(kind, flag, ASSOCSTR_FRIENDLYAPPNAME),
+                prog_id: query(kind, flag, ASSOCSTR_PROGID) }
+        }).collect())
 }
 pub(super) fn confirm(owner: usize, title: &str, message: &str) -> bool {
     unsafe {
@@ -572,14 +612,16 @@ fn user_windows(pid: u32) -> Vec<HWND> {
     }
     q.found
 }
-fn ordinary(pid: u32, stamp: u64) -> Outcome<(Handle, PathBuf)> {
+fn ordinary_with(pid: u32, stamp: Option<u64>, rights: PROCESS_ACCESS_RIGHTS) -> Outcome<(Handle, PathBuf)> {
     if pid <= 4 || pid == std::process::id() {
         return Err("不能关闭系统进程或 OpenRevo 本身".into());
     }
     unsafe {
-        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(error)?);
-        if creation(h.0)? != stamp {
-            return Err("进程已退出或 PID 已复用".into());
+        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | rights, false, pid).map_err(error)?);
+        if let Some(stamp) = stamp {
+            if creation(h.0)? != stamp {
+                return Err("进程已退出或 PID 已复用".into());
+            }
         }
         same_account(token_for_process(h.0, false)?.0, desktop_token()?.0)?;
         let image = process_image(h.0).ok_or("未读到进程所属程序")?;
@@ -592,6 +634,27 @@ fn ordinary(pid: u32, stamp: u64) -> Outcome<(Handle, PathBuf)> {
         }
         Ok((h, image))
     }
+}
+fn ordinary(pid: u32, stamp: u64) -> Outcome<(Handle, PathBuf)> {
+    ordinary_with(pid, Some(stamp), PROCESS_ACCESS_RIGHTS(0))
+}
+pub(super) fn app_window_owner(pid: u32) -> Outcome<(u64, PathBuf)> {
+    let (handle, image) = ordinary_with(pid, None, PROCESS_ACCESS_RIGHTS(0))?;
+    Ok((creation(handle.0)?, image))
+}
+pub(super) fn trim_app(pid: u32, stamp: u64) -> Outcome<(usize, usize)> {
+    let (process, _) = ordinary_with(pid, Some(stamp), PROCESS_SET_QUOTA)?;
+    let working_set = || {
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS { cb: size, ..Default::default() };
+        unsafe { K32GetProcessMemoryInfo(process.0, &mut counters, size) }
+            .as_bool().then_some(counters.WorkingSetSize)
+            .ok_or("Windows 未返回进程的工作集读数")
+    };
+    let before = working_set()?;
+    unsafe { EmptyWorkingSet(process.0) }.map_err(error)?;
+    let after = working_set().map_err(|_| "Windows 接受了工作集整理，但操作后读数缺失。")?;
+    Ok((before, after))
 }
 pub(super) fn close_preview(pid: u32, stamp: u64) -> Outcome<String> {
     let (_, path) = ordinary(pid, stamp)?;
