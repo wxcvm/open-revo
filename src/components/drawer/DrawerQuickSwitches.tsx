@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { HardwareState } from '../../types/hardware';
+import { ScreenOffButton } from '../overview/ScreenOffButton';
 import {
   Fan,
   Camera,
@@ -11,7 +12,6 @@ import {
   Lock,
   Unlock,
   Coffee,
-  Moon,
   Laptop,
 } from 'lucide-react';
 
@@ -157,27 +157,13 @@ export const DrawerQuickSwitches: React.FC<DrawerQuickSwitchesProps> = ({
         <button
           className={`m-quick-btn ${switches.keep_awake ? 'active' : ''}`}
           onClick={() => toggleSwitch('keep_awake')}
-          title={switches.keep_awake ? '防休眠模式已开启 (保持系统常亮不锁屏)' : '防休眠模式已关闭 (遵循系统电源计划)'}
+          title="屏幕常亮：保持显示器和电脑唤醒；不阻止手动锁屏。"
         >
           <Coffee size={16} />
-          <span className="m-quick-btn-label">{switches.keep_awake ? '常亮保持' : '防休眠'}</span>
+          <span className="m-quick-btn-label">屏幕常亮</span>
         </button>
 
-        {/* 6. 关闭屏幕 (3秒防误触) */}
-        <button
-          className="m-quick-btn"
-          onClick={async () => {
-            try {
-              await invoke('turn_off_screen');
-            } catch (e) {
-              console.error('Failed to turn off screen:', e);
-            }
-          }}
-          title="立即关闭屏幕显示器（3秒防外设误触唤醒，配合防休眠整夜挂机）"
-        >
-          <Moon size={16} />
-          <span className="m-quick-btn-label">关闭屏幕</span>
-        </button>
+        <ScreenOffButton variant="drawer" />
       </div>
 
       {/* 底部设备型号与硬件就绪状态栏 */}

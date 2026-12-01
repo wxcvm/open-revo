@@ -89,7 +89,7 @@ pub(crate) fn update_background_awake(status: &super::background_awake::AwakeSta
             else if status.enabled { "后台任务保活（持续）" }
             else if status.end_reason == Some(EndReason::TimerElapsed) { "后台任务保活（已到期）" }
             else if status.end_reason == Some(EndReason::SystemSleep) { "后台任务保活（睡眠后已停止）" }
-            else { "后台任务保活（允许熄屏）" };
+            else { "后台任务保活（阻止空闲睡眠）" };
         let _ = item.set_text(label);
     }
 }
@@ -98,7 +98,7 @@ pub(crate) fn build_background_awake_items(
     app: &AppHandle,
 ) -> Result<(CheckMenuItem<tauri::Wry>, Submenu<tauri::Wry>), tauri::Error> {
     let item = CheckMenuItem::with_id(
-        app, "background_awake", "后台任务保活（允许熄屏）", true,
+        app, "background_awake", "后台任务保活（阻止空闲睡眠）", true,
         super::background_awake::active(), None::<&str>,
     )?;
     let awake_30 = MenuItem::with_id(app, "background_awake_30", "从现在计时 · 30 分钟", true, None::<&str>)?;
@@ -111,6 +111,15 @@ pub(crate) fn build_background_awake_items(
     Ok((item, timed))
 }
 
+pub(crate) fn build_screen_off_item(app: &AppHandle) -> tauri::Result<MenuItem<tauri::Wry>> {
+    use super::screen_off::{get_screen_off_mode, ScreenOffMode};
+    let label = match get_screen_off_mode() {
+        ScreenOffMode::Blank => "🌙 黑屏（不关闭背光）",
+        ScreenOffMode::MonitorPowerOff => "🌙 关闭显示器",
+    };
+    MenuItem::with_id(app, "turn_off_screen", label, true, None::<&str>)
+}
+
 pub(crate) fn handle_background_awake_event(app: &AppHandle, id: &str) -> bool {
     use super::background_awake::{start_timed_from_tray, toggle_from_tray};
     match id {
@@ -118,6 +127,7 @@ pub(crate) fn handle_background_awake_event(app: &AppHandle, id: &str) -> bool {
         "background_awake_30" => start_timed_from_tray(app, 30),
         "background_awake_120" => start_timed_from_tray(app, 120),
         "background_awake_480" => start_timed_from_tray(app, 480),
+        "turn_off_screen" => super::screen_off::request_from_shell(app),
         _ => return false,
     }
     true
@@ -153,7 +163,7 @@ pub fn build_tray_menu(
 
     let full_panel_item = CheckMenuItem::with_id(app, "mode_full_panel", "🖥️ 完整面板", true, is_expanded, None::<&str>)?;
     let mini_drawer_item = CheckMenuItem::with_id(app, "mode_mini_drawer", "🪟 迷你抽屉", true, !is_expanded, None::<&str>)?;
-    let turn_off_screen_item = MenuItem::with_id(app, "turn_off_screen", "🌙 关闭屏幕 (3秒防误触)", true, None::<&str>)?;
+    let turn_off_screen_item = build_screen_off_item(app)?;
     let (background_awake_item, timed_awake) = build_background_awake_items(app)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
@@ -226,10 +236,6 @@ pub fn handle_tray_menu_event(
         "mode_mini_drawer" => {
             crate::log_info!("TRAY", "Menu 'mode_mini_drawer' (迷你抽屉) clicked");
             crate::system::window::switch_to_mini_drawer(app_handle);
-        }
-        "turn_off_screen" => {
-            crate::log_info!("TRAY", "Menu 'turn_off_screen' (关闭屏幕) clicked");
-            let _ = crate::system::switches::turn_off_screen();
         }
         "mode_office" => {
             ec_clone.lock().set_power_mode(1);

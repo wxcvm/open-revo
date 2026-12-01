@@ -196,15 +196,28 @@ impl Lease {
 
 static REQUEST: Mutex<Lease> = Mutex::new(Lease::new());
 static NOTIFY_APP: OnceLock<AppHandle> = OnceLock::new();
-static S0_IDLE: OnceLock<Option<bool>> = OnceLock::new();
+static SLEEP_CAPABILITIES: OnceLock<Option<SleepCapabilities>> = OnceLock::new();
 
-fn power_context() -> (Supply, Option<bool>) {
-    let modern_standby = *S0_IDLE.get_or_init(|| {
+#[derive(Clone, Copy)]
+pub(super) struct SleepCapabilities {
+    pub modern: bool,
+    pub classic_s3: bool,
+}
+
+pub(super) fn sleep_capabilities() -> Option<SleepCapabilities> {
+    *SLEEP_CAPABILITIES.get_or_init(|| {
         let mut caps = SYSTEM_POWER_CAPABILITIES::default();
         unsafe { GetPwrCapabilities(&mut caps) }
             .as_bool()
-            .then_some(caps.AoAc.as_bool())
-    });
+            .then_some(SleepCapabilities {
+                modern: caps.AoAc.as_bool(),
+                classic_s3: caps.SystemS3.as_bool(),
+            })
+    })
+}
+
+fn power_context() -> (Supply, Option<bool>) {
+    let modern_standby = sleep_capabilities().map(|caps| caps.modern);
     let mut status = SYSTEM_POWER_STATUS::default();
     let source = match unsafe { GetSystemPowerStatus(&mut status) }.map(|()| status.ACLineStatus) {
         Ok(0) => Supply::Battery,
@@ -231,8 +244,8 @@ pub(crate) fn bind(app: &AppHandle) {
     });
 }
 
-fn acquire() -> windows::core::Result<OwnedHandle> {
-    let mut reason = REASON
+pub(super) fn create_request(reason: &str) -> windows::core::Result<OwnedHandle> {
+    let mut reason = reason
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
@@ -243,14 +256,16 @@ fn acquire() -> windows::core::Result<OwnedHandle> {
             SimpleReasonString: PWSTR(reason.as_mut_ptr()),
         },
     };
-    // The request object copies the reason. The owned handle also releases the
-    // request after a crash/exit, and on failure before storing it.
-    unsafe {
-        let handle = PowerCreateRequest(&context)?;
-        let owned = OwnedHandle::from_raw_handle(handle.0);
-        PowerSetRequest(handle, PowerRequestSystemRequired)?;
-        Ok(owned)
-    }
+    // Windows copies the reason. Closing the sole handle releases the request,
+    // including on application exit or an error before storing it.
+    unsafe { PowerCreateRequest(&context).map(|handle| OwnedHandle::from_raw_handle(handle.0)) }
+}
+
+fn acquire() -> windows::core::Result<OwnedHandle> {
+    let owned = create_request(REASON)?;
+    let handle = HANDLE(owned.as_raw_handle());
+    unsafe { PowerSetRequest(handle, PowerRequestSystemRequired)? };
+    Ok(owned)
 }
 
 fn apply(request: &mut Option<OwnedHandle>, enabled: bool) -> Result<bool, String> {
@@ -270,6 +285,14 @@ fn apply(request: &mut Option<OwnedHandle>, enabled: bool) -> Result<bool, Strin
 
 pub(crate) fn active() -> bool {
     REQUEST.lock().request.is_some()
+}
+
+pub(super) fn try_active_generation() -> Result<Option<u64>, &'static str> {
+    // The black-cover window must not block its Win32 message pump behind a
+    // power-plan write on the awake worker. Its next tick can sample again.
+    let lease = REQUEST.try_lock().ok_or("保活状态正在更新，请重试。")?;
+    Ok((lease.request.is_some() && !lease.deadline.is_some_and(|end| Instant::now() >= end))
+        .then_some(lease.generation))
 }
 
 fn publish(app: &AppHandle, failed: bool) {

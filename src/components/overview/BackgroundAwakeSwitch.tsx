@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { MoonStar } from 'lucide-react';
+import { ScreenOffButton } from './ScreenOffButton';
 
 type EndReason = 'manual' | 'timer_elapsed' | 'system_sleep';
 type AwakeStatus = {
@@ -24,8 +25,8 @@ const END_TEXT: Record<EndReason, string> = {
   timer_elapsed: '定时到期，已释放请求',
   system_sleep: '系统进入过睡眠，已停止；唤醒后不自动开启',
 };
-const HELP = '适用于各种后台任务，不绑定应用。向 Windows 请求阻止空闲睡眠，允许熄屏和锁屏；不拦截手动睡眠、合盖策略或低电保护。';
-const BATTERY_HELP = '限时延长当前电源计划的电池空闲睡眠时限，允许熄屏和锁屏。结束后恢复原设置；已手动修改的时限不覆盖。';
+const HELP = '适用于各种后台任务。只请求阻止 Windows 空闲睡眠，不要求屏幕常亮；手动睡眠、合盖和低电保护仍由系统处理。';
+const BATTERY_HELP = '限时延长当前电源计划的电池空闲睡眠时限，不改变自动关屏时间。结束后恢复原设置；已手动修改的时限不覆盖。';
 
 export function BackgroundAwakeControl({ compact = false }: { compact?: boolean }) {
   const [status, setStatus] = useState<AwakeStatus>();
@@ -160,6 +161,7 @@ export function BackgroundAwakeControl({ compact = false }: { compact?: boolean 
         onClick={() => void request(!enabled)}>{enabled ? '停止保活' : '开启保活'}</button>}
       {enabled && !batteryActive && <button type="button" className="toggle-btn"
         disabled={busy || !valid} onClick={() => void request(true)}>{minutes === null ? '申请持续保活' : '从现在重新计时'}</button>}
+      {!compact && <ScreenOffButton variant="manager" />}
     </div>
     {!valid && <small>请输入 1–{MAX_MINUTES} 的整数分钟。</small>}
     {!compact && <p role="status">{label}</p>}
@@ -175,6 +177,9 @@ export function BackgroundAwakeControl({ compact = false }: { compact?: boolean 
       {!enabled && <button type="button" className="toggle-btn" disabled={busy} onClick={() => void request(false)}>重试恢复</button>}
     </div>}
     {!compact && <small className="awake-power-context">{HELP} 退出 OpenRevo 会释放请求。</small>}
+    {!compact && status?.modern_standby && <small className="awake-power-context">
+      S0 设备请用「黑屏」：不发送待机指令，不关闭背光，按键或移动鼠标即可恢复。
+    </small>}
     {error && <small className="awake-error" role="alert">{error}</small>}
   </div>;
 }

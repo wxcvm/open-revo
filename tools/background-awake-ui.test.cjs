@@ -14,7 +14,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 import React from '/node_modules/.vite/deps/react.js';
 import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
 import { BackgroundAwakeSwitch } from '/src/components/overview/BackgroundAwakeSwitch.tsx';
-ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(BackgroundAwakeSwitch));</script>`);
+import { ScreenOffButton } from '/src/components/overview/ScreenOffButton.tsx';
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null,
+  React.createElement(BackgroundAwakeSwitch), React.createElement(ScreenOffButton, { variant: 'hardware' })));</script>`);
     browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
     const page = await browser.newPage();
     await page.route('**/awake-fixture.html', route => route.fulfill({ contentType: 'text/html', body: html }));
@@ -22,6 +24,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
       const callbacks = new Map();
       let listener, next = 0, active = false, attempts = 0, remaining = null, duration = null, ended = null, battery = false;
       let batterySession = false, batteryConfirmed = false, restoreError = null;
+      window.screenAttempts = 0;
       const status = () => ({ enabled: active, remaining_ms: remaining, duration_minutes: duration, end_reason: ended,
         power_source: battery ? 'battery' : 'ac', modern_standby: true, limited_on_battery: battery && !batteryConfirmed,
         battery_available: true, battery_session: batterySession, battery_confirmed: batteryConfirmed,
@@ -33,6 +36,12 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           if (name === 'plugin:event|listen') { listener = args.handler; return 1; }
           if (name === 'plugin:event|unlisten') return;
           if (name === 'get_background_awake_status') return status();
+          if (name === 'get_screen_off_mode') return 'blank';
+          if (name === 'turn_off_screen') {
+            if (++window.screenAttempts === 1) throw '测试黑屏失败';
+            await new Promise(resolve => { window.finishBlank = resolve; });
+            return;
+          }
           if (name !== 'set_background_awake') throw new Error(name);
           if (attempts++ === 0) throw 'Windows 请求失败';
           await new Promise(resolve => { window.finishRequest = resolve; });
@@ -114,7 +123,19 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
     await page.waitForFunction(() => typeof window.finishRequest === 'function');
     await page.evaluate(() => window.finishRequest());
     await page.getByRole('button', { name: '重试恢复' }).waitFor({ state: 'hidden' });
-    console.log('PASS background awake: confirmed start, error, explicit renewal, S0 sleep sync, finite battery opt-in, policy drift and recovery retry');
+    const blank = page.getByRole('button', { name: '黑屏', exact: true });
+    assert.match(await blank.getAttribute('title'), /不关闭背光/);
+    await blank.click();
+    await page.getByRole('alert').filter({ hasText: '测试黑屏失败' }).waitFor();
+    await blank.click();
+    await page.waitForFunction(() => typeof window.finishBlank === 'function');
+    assert.equal(await blank.isDisabled(), true);
+    await page.evaluate(() => window.finishBlank());
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="黑屏"]')?.disabled);
+    assert.equal(await page.getByRole('alert').filter({ hasText: '测试黑屏失败' }).count(), 0);
+    assert.equal(await page.evaluate(() => window.screenAttempts), 2);
+    assert.equal(await button.getAttribute('aria-pressed'), 'false');
+    console.log('PASS background awake: start, error, renewal, S0 sleep sync, finite battery, policy drift, restore retry and safe black-screen action');
   } finally {
     if (browser) await browser.close();
     await dev.close();

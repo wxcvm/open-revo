@@ -8,12 +8,12 @@ import {
   Mic,
   MicOff,
   Coffee,
-  Moon,
   Monitor,
 } from 'lucide-react';
 import { HardwareState } from '../../types/hardware';
 import { OsdConfig } from '../SystemSettingsView';
 import { BackgroundAwakeSwitch } from './BackgroundAwakeSwitch';
+import { ScreenOffButton } from './ScreenOffButton';
 
 export interface QuickSwitchesState {
   wifi: boolean;
@@ -307,10 +307,10 @@ export const HardwareQuickSwitches: React.FC<HardwareQuickSwitchesProps> = ({
           </div>
         )}
 
-        {/* 9. 防休眠常亮开关 */}
+        {/* 9. 屏幕常亮（独立于后台任务保活） */}
         <div
           onClick={() => handleToggleSwitch('keep_awake')}
-          title="防休眠常亮：挂机下载大游戏、渲染或演示时阻止屏幕变暗关闭与系统休眠"
+          title="屏幕常亮：保持显示器和电脑唤醒，适合演示。后台任务请用「后台任务保活」。"
           className={`oem-switch-card ${switches.keep_awake ? 'active' : ''} ${togglingSwitches.keep_awake ? 'opacity-60 cursor-wait' : ''}`}
         >
           <div className="oem-bracket-tl" />
@@ -321,33 +321,12 @@ export const HardwareQuickSwitches: React.FC<HardwareQuickSwitchesProps> = ({
           <div className="oem-icon-badge">
             <Coffee className="w-4 h-4" />
           </div>
-          <div className="oem-switch-title">防休眠</div>
+          <div className="oem-switch-title">屏幕常亮</div>
         </div>
 
         <BackgroundAwakeSwitch />
 
-        {/* 10. 关闭屏幕 (3秒防外设误触唤醒) */}
-        <div
-          onClick={async () => {
-            try {
-              await invoke('turn_off_screen');
-            } catch (e) {
-              console.error('Failed to turn off screen:', e);
-            }
-          }}
-          title="关闭屏幕：立即关闭显示器背光（3秒防外设误触，配合防休眠整夜挂机下载不刺眼）"
-          className="oem-switch-card cursor-pointer"
-        >
-          <div className="oem-bracket-tl" />
-          <div className="oem-bracket-tr" />
-          <div className="oem-bracket-bl" />
-          <div className="oem-bracket-br" />
-
-          <div className="oem-icon-badge">
-            <Moon className="w-4 h-4" />
-          </div>
-          <div className="oem-switch-title">关闭屏幕</div>
-        </div>
+        <ScreenOffButton variant="hardware" />
       </div>
     </div>
   );

@@ -1,6 +1,5 @@
 use windows::Win32::System::Power::{
-    SetThreadExecutionState, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
-    ES_SYSTEM_REQUIRED,
+    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
 
 /// Start dedicated background watcher for Bluetooth, Wi-Fi, Camera, WinLock, and FnLock states
@@ -67,13 +66,7 @@ pub fn start_hardware_state_watcher(
         let mut tick_count: u32 = 0;
         let mut last_color_profiles: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
 
-        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-        enum ActivePowerLock {
-            Normal,
-            KeepAwake,
-            ScreenOffAway,
-        }
-        let mut current_power_lock = ActivePowerLock::Normal;
+        let mut display_awake = false;
 
         loop {
             // Guard: completely freeze watcher if system is rebooting
@@ -141,54 +134,20 @@ pub fn start_hardware_state_watcher(
                 }
             }
 
-            // 3. Fast Track: Screen-off peripheral interaction wakeup
-            if super::is_screen_off() {
-                let unblock_tick = super::get_screen_off_unblock_tick();
-                if unblock_tick > 0 {
-                    let mut lii = super::LASTINPUTINFO {
-                        cb_size: std::mem::size_of::<super::LASTINPUTINFO>() as u32,
-                        dw_time: 0,
-                    };
-                    if unsafe { super::GetLastInputInfo(&mut lii) } != 0 {
-                        if lii.dw_time > unblock_tick.saturating_add(50) {
-                            super::set_screen_off(false);
-                            crate::log_info!("SCREEN", "User peripheral interaction detected after screen off; display active.");
-                        }
-                    }
+            // The legacy screen-always-on switch owns only this thread's request.
+            // Screen darkening must not replace it with away mode or affect the
+            // independent background awake lease.
+            let requested = super::is_keep_awake();
+            if requested != display_awake {
+                let flags = if requested {
+                    ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                } else {
+                    ES_CONTINUOUS
+                };
+                if unsafe { SetThreadExecutionState(flags) }.0 != 0 {
+                    display_awake = requested;
+                    crate::log_info!("POWER_STATE", "Screen-always-on request active={display_awake}");
                 }
-            }
-
-            // 4. Fast Track: Centralized Power Execution State Machine
-            // All SetThreadExecutionState calls are strictly bound to this dedicated watcher thread
-            // to eliminate cross-thread lock leaks and ensure complete two-way state release.
-            let keep_awake = super::is_keep_awake();
-            let screen_off = super::is_screen_off();
-            let desired_lock = if screen_off {
-                ActivePowerLock::ScreenOffAway
-            } else if keep_awake {
-                ActivePowerLock::KeepAwake
-            } else {
-                ActivePowerLock::Normal
-            };
-
-            if desired_lock != current_power_lock {
-                unsafe {
-                    match desired_lock {
-                        ActivePowerLock::Normal => {
-                            SetThreadExecutionState(ES_CONTINUOUS);
-                            crate::log_info!("POWER_STATE", "Power lock released: Normal system sleep and display idle timers restored.");
-                        }
-                        ActivePowerLock::KeepAwake => {
-                            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
-                            crate::log_info!("POWER_STATE", "Power lock acquired: Keep-awake active (display and system kept awake).");
-                        }
-                        ActivePowerLock::ScreenOffAway => {
-                            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED);
-                            crate::log_info!("POWER_STATE", "Power lock acquired: Screen-off active (system awake in away-mode).");
-                        }
-                    }
-                }
-                current_power_lock = desired_lock;
             }
 
             // Slow Track: Heavy peripherals (Bluetooth, Wi-Fi, Camera, Mic, AC/DC)

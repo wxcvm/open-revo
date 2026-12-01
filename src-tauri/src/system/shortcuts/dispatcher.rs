@@ -171,15 +171,9 @@ pub fn dispatch_action(app: AppHandle, binding: ShortcutBinding) {
                 simulate_win32_key(0xAF); // VK_VOLUME_UP
             }
 
-            // 10. Turn Monitor Off (Low Power Sleep)
+            // 10. Use the same S0-safe path as the panel and tray.
             ShortcutAction::MonitorOff => {
-                #[cfg(target_os = "windows")]
-                unsafe {
-                    use windows::Win32::Foundation::{LPARAM, WPARAM};
-                    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, HWND_BROADCAST, WM_SYSCOMMAND};
-                    const SC_MONITORPOWER: usize = 0xF170;
-                    let _ = PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER), LPARAM(2));
-                }
+                crate::system::screen_off::request_from_shell(&app);
             }
 
             // 11. Lock Workstation

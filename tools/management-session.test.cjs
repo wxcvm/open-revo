@@ -82,3 +82,18 @@ test('both tray modes share a task-neutral system-only request', () => {
   assert.match(standard, /let \(awake, timed\) = super::tray::build_background_awake_items\(app\)/);
   assert.match(standard, /super::tray::handle_background_awake_event\(app, id\)/);
 });
+
+test('all screen-off entries go through the same standby capability check', () => {
+  const screen = read('src-tauri/src/system/screen_off.rs').split('#[cfg(test)]')[0];
+  assert.match(screen, /Some\(SleepCapabilities\s*\{\s*modern: false,\s*classic_s3: true,?\s*\}\)\s*=>\s*ScreenOffMode::MonitorPowerOff/);
+  assert.match(screen, /_ => ScreenOffMode::Blank/);
+  assert.match(screen, /ScreenOffMode::Blank => toggle_blank\(\)/);
+  assert.match(screen, /ScreenOffMode::MonitorPowerOff => power_off_classic_monitor\(\)/);
+  assert.doesNotMatch(screen, /HWND_BROADCAST|BlockInput|PowerWrite/);
+  const caller = name => read('src-tauri/src/' + name);
+  assert.match(caller('system/shortcuts/dispatcher.rs'), /ShortcutAction::MonitorOff\s*=>\s*\{\s*crate::system::screen_off::request_from_shell\(&app\)/);
+  assert.match(caller('system/tray.rs'), /"turn_off_screen" => super::screen_off::request_from_shell\(app\)/);
+  for (const file of ['system/tray.rs', 'system/switches/mod.rs', 'system/switches/watcher.rs', 'system/shortcuts/dispatcher.rs']) {
+    assert.doesNotMatch(caller(file), /SC_MONITORPOWER|BlockInput|ES_AWAYMODE_REQUIRED/);
+  }
+});

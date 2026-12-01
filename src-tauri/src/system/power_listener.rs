@@ -172,7 +172,10 @@ unsafe extern "system" fn power_wnd_proc(
     match msg {
         WM_WTSSESSION_CHANGE => {
             match wparam.0 as u32 {
-                WTS_SESSION_LOCK => set_resource_pause(ResourcePause::SessionLocked, true),
+                WTS_SESSION_LOCK => {
+                    super::screen_off::dismiss_blank();
+                    set_resource_pause(ResourcePause::SessionLocked, true);
+                }
                 WTS_SESSION_UNLOCK => set_resource_pause(ResourcePause::SessionLocked, false),
                 _ => {}
             }
@@ -181,6 +184,7 @@ unsafe extern "system" fn power_wnd_proc(
         WM_POWERBROADCAST => {
             let pbt = wparam.0 as u32;
             if matches!(pbt, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) {
+                super::screen_off::dismiss_blank();
                 // A resume also invalidates any lease left behind by a missed
                 // suspend event. No request is reapplied during resume.
                 crate::system::background_awake::release_for_sleep();
@@ -202,11 +206,10 @@ unsafe extern "system" fn power_wnd_proc(
             }
             if pbt == PBT_APMSUSPEND {
                 set_resource_pause(ResourcePause::SystemSuspended, true);
-                // If Keep-Awake is active or screen was turned off for overnight tasks,
-                // NEVER degrade power mode to Office (1) and NEVER shut down water cooling!
-                let is_running_tasks = crate::system::switches::is_keep_awake() || crate::system::switches::is_screen_off();
-                if is_running_tasks {
-                    println!("[Power Guard] Standby event received but Keep-Awake or Screen-Off is ACTIVE. Preserving active power mode and water cooling for background tasks.");
+                // Blanking the display is not a request to keep hardware awake
+                // during a real suspend. Preserve the legacy explicit switch only.
+                if crate::system::switches::is_keep_awake() {
+                    println!("[Power Guard] Standby event received with screen-always-on switch active. Preserving the legacy power/cooling behavior.");
                 } else if crate::hal::platform_probe::is_ultrabook() {
                     println!("[Power Guard] Ultrabook entering Standby: skipping water cooler & lighting suspension.");
                     crate::system::telemetry::set_screen_suspended(true);
@@ -267,6 +270,7 @@ unsafe extern "system" fn power_wnd_proc(
         }
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             if msg == WM_ENDSESSION && wparam.0 != 0 {
+                super::screen_off::dismiss_blank();
                 crate::system::background_awake::release();
             }
             if GLOBAL_EC.read().is_none() {

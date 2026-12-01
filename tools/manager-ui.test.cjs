@@ -56,6 +56,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
           case 'get_background_awake_status': return { enabled: awake, remaining_ms: awake ? 30 * 60000 : null,
             duration_minutes: awake ? 30 : null, end_reason: null, power_source: 'ac', modern_standby: true, limited_on_battery: false };
           case 'set_background_awake': awake = args.enable; return awake;
+          case 'get_screen_off_mode': return 'blank';
+          case 'turn_off_screen': return;
           case 'manager_health': return { time_ms: time, memory: { visible: 32 * 2 ** 30, available: 7 * 2 ** 30, load: 78 },
             antivirus: 'good', firewall: 'unavailable', volumes: [drive] };
           case 'manager_inventory':
@@ -125,6 +127,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await b('开启保活').click();
     await b('停止保活').waitFor();
     assert.deepEqual(await p.evaluate(() => window.calls.find(([c]) => c === 'set_background_awake')[1]), { enable: true, minutes: 30 });
+    await b('黑屏').click();
+    await p.waitForFunction(() => window.calls.some(([c]) => c === 'turn_off_screen'));
+    await b('停止保活').waitFor(); // Black screen does not stop the task lease.
     await b('停止保活').click();
     await b('开启保活').waitFor();
     await tab('资源去向');

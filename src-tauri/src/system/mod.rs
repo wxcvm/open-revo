@@ -4,6 +4,7 @@ pub(crate) mod desktop_session;
 pub mod background_awake;
 pub mod config;
 pub mod display;
+pub(crate) mod screen_off;
 pub mod hooks;
 pub mod process;
 pub mod service_mgr;

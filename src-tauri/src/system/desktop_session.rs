@@ -76,7 +76,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<super::tray::TrayKeeper> {
     let open = MenuItem::with_id(app, "manager-open", "打开管理中心", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "manager-exit", "退出 OpenRevo", true, None::<&str>)?;
     let (awake, timed) = super::tray::build_background_awake_items(app)?;
-    let menu = Menu::with_items(app, &[&open, &awake, &timed, &exit])?;
+    let screen = super::tray::build_screen_off_item(app)?;
+    let menu = Menu::with_items(app, &[&open, &awake, &timed, &screen, &exit])?;
     let mut builder = TrayIconBuilder::with_id("openrevo-management")
         .tooltip("OpenRevo · 标准权限管理中心")
         .menu(&menu)
@@ -167,6 +168,8 @@ pub(crate) fn run(background: bool) {
             sysinfo_cmd::export_resource_history_csv,
             background_awake::get_background_awake_status,
             background_awake::set_background_awake,
+            super::screen_off::get_screen_off_mode,
+            super::screen_off::turn_off_screen,
         ])
         .setup(|app| {
             background_awake::bind(app.handle());
