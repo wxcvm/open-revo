@@ -5,6 +5,7 @@ use super::{handoff, win};
 use crate::system::window::{request_main_window, MainWindowMode};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -23,7 +24,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             AllowSetForegroundWindow, EnumWindows, FindWindowW, GetWindowTextW,
-            GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, SetForegroundWindow,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, MessageBoxW, SetForegroundWindow,
             ShowWindowAsync, MB_ICONINFORMATION, MB_OK, SW_RESTORE,
         },
     },
@@ -34,6 +35,7 @@ struct Instance {
     pid: u32,
     created: u64,
     elevated: bool,
+    same_path: bool,
     // Keep the specific process object alive during a wake request.
     _process: OwnedHandle,
 }
@@ -62,6 +64,53 @@ fn event_name(identifier: &str, pid: u32, created: u64) -> Vec<u16> {
     ))
 }
 
+fn rollback_image(image: &Path, current: &Path) -> bool {
+    // During overwrite Windows can move the mapped image from app to its
+    // sibling rollback directory. Restrict this case to a native window show.
+    let Some(app) = current.parent() else {
+        return false;
+    };
+    let Some(root) = app.parent() else {
+        return false;
+    };
+    if !app
+        .file_name()
+        .is_some_and(|v| v.eq_ignore_ascii_case("app"))
+        || !current
+            .file_name()
+            .is_some_and(|v| v.eq_ignore_ascii_case("open-revo.exe"))
+        || !image.parent().is_some_and(|v| {
+            v.as_os_str()
+                .eq_ignore_ascii_case(root.join("rollback").as_os_str())
+        })
+    {
+        return false;
+    }
+    let Some(file) = image.file_name().and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let Some((old, rest)) = file
+        .strip_prefix("open-revo-")
+        .and_then(|s| s.strip_suffix(".exe"))
+        .and_then(|s| s.split_once("-before-"))
+    else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let (Some(next), Some(date), Some(time)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    old.len() == 7
+        && old.bytes().all(|x| x.is_ascii_hexdigit())
+        && next.len() == 7
+        && next.bytes().all(|x| x.is_ascii_hexdigit())
+        && date.len() == 8
+        && date.bytes().all(|x| x.is_ascii_digit())
+        && time.len() == 6
+        && time.bytes().all(|x| x.is_ascii_digit())
+        && parts.next().is_none()
+}
+
 fn existing(identifier: &str) -> win::Outcome<Option<Instance>> {
     // Match the existing Tauri Windows singleton; do not send WM_COPYDATA from
     // the standard token to the elevated process.
@@ -82,16 +131,20 @@ fn existing(identifier: &str) -> win::Outcome<Option<Instance>> {
         let image = win::process_image(process).ok_or("无法读取运行中的 OpenRevo 路径。")?;
         let our_image =
             win::process_image(GetCurrentProcess()).ok_or("无法读取 OpenRevo 启动路径。")?;
-        if !image
+        let elevated = win::process_is_elevated(process)?;
+        let same_path = image
             .as_os_str()
-            .eq_ignore_ascii_case(our_image.as_os_str())
+            .eq_ignore_ascii_case(our_image.as_os_str());
+        if !(same_path
+            || elevated && rollback_image(&image, &our_image) && win::checked_path(&image).is_ok())
         {
             return Err("另一路径的 OpenRevo 正在运行，请从它的托盘图标打开或退出。".into());
         }
         Ok(Some(Instance {
             pid,
             created: win::creation(process)?,
-            elevated: win::process_is_elevated(process)?,
+            elevated,
+            same_path,
             _process: handle,
         }))
     }
@@ -101,16 +154,18 @@ fn wake_existing(identifier: &str, instance: &Instance) -> bool {
     let name = event_name(identifier, instance.pid, instance.created);
     unsafe {
         let _ = AllowSetForegroundWindow(instance.pid);
-        for _ in 0..4 {
-            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
-                let _event = OwnedHandle::from_raw_handle(event.0);
-                return SetEvent(event).is_ok();
+        if instance.same_path {
+            for _ in 0..4 {
+                if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
+                    let _event = OwnedHandle::from_raw_handle(event.0);
+                    return SetEvent(event).is_ok();
+                }
+                // The singleton window is created just before the hardware setup.
+                std::thread::sleep(Duration::from_millis(90));
             }
-            // The singleton window is created just before the hardware setup.
-            std::thread::sleep(Duration::from_millis(90));
         }
         // Compatibility with the already-running older build. Only bring its
-        // real, same-image hardware window forward; do not send privileged IPC.
+        // verified hardware window forward; do not send privileged IPC.
         let mut query = (instance.pid, HWND::default());
         let _ = EnumWindows(
             Some(find_legacy_panel),
@@ -124,7 +179,13 @@ fn wake_existing(identifier: &str, instance: &Instance) -> bool {
             return false;
         }
         let _ = SetForegroundWindow(window);
-        true
+        for _ in 0..6 {
+            if IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(65));
+        }
+        false
     }
 }
 
@@ -271,7 +332,8 @@ pub(crate) fn stop(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::wants_hardware;
+    use super::{rollback_image, wants_hardware};
+    use std::path::Path;
 
     #[test]
     fn only_default_or_explicit_foreground_requests_elevation() {
@@ -286,5 +348,22 @@ mod tests {
         ] {
             assert!(!wants_hardware(args.into_iter()));
         }
+    }
+
+    #[test]
+    fn only_a_related_deployer_rollback_gets_legacy_window_restore() {
+        let current = Path::new(r"D:\Demo\app\open-revo.exe");
+        assert!(rollback_image(
+            Path::new(r"D:\Demo\rollback\open-revo-eb3a852-before-c040162-20261201-124156.exe"),
+            current
+        ));
+        assert!(!rollback_image(
+            Path::new(r"D:\Other\rollback\open-revo-eb3a852-before-c040162-20261201-124156.exe"),
+            current
+        ));
+        assert!(!rollback_image(
+            Path::new(r"D:\Demo\rollback\open-revo-custom.exe"),
+            current
+        ));
     }
 }
