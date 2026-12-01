@@ -1,5 +1,6 @@
 //! On-demand Windows maintenance. The manager has its own WebView, never loads extension HTML,
 //! and accepts only server-owned scan/preview item identifiers for writes.
+pub(crate) mod activation;
 pub(crate) mod handoff;
 mod inventory;
 mod maintenance;

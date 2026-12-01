@@ -114,6 +114,11 @@ pub(crate) fn run(background: bool) {
     use crate::commands::sysinfo_cmd;
 
     crate::system::logger::install_panic_hook();
+    let context = tauri::generate_context!();
+    let hardware = manager::activation::wants_hardware(std::env::args_os().skip(1));
+    if manager::activation::startup(&context.config().identifier, background, hardware) {
+        return;
+    }
     let builder = tauri::Builder::default()
         .manage(Session { hardware: false })
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -178,7 +183,7 @@ pub(crate) fn run(background: bool) {
             Ok(())
         });
 
-    let app = match builder.build(tauri::generate_context!()) {
+    let app = match builder.build(context) {
         Ok(app) => app,
         Err(error) => {
             crate::log_error!(

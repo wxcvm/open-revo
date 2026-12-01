@@ -394,6 +394,9 @@ fn run_hardware() {
         ])
         .setup(move |app| {
             crate::system::boot_trace::open_primary_boot_log();
+            if let Err(error) = crate::system::manager::activation::listen(app.handle()) {
+                crate::log_warn!("STARTUP", "Hardware panel activation not available: {error}");
+            }
             crate::system::background_awake::bind(app.handle());
             match app.path().app_local_data_dir() {
                 Ok(dir) => crate::system::resources::start(dir.join("resource-history-v1")),
@@ -553,6 +556,7 @@ fn run_hardware() {
                 }
             }
             if let tauri::RunEvent::Exit = event {
+                crate::system::manager::activation::stop(app_handle);
                 crate::system::background_awake::release();
                 crate::system::manager::release_session_features();
                 crate::system::resources::flush_on_exit();

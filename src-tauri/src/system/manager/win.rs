@@ -168,6 +168,23 @@ pub(super) fn same_desktop_process(process: HANDLE) -> Outcome<()> {
     same_account(token_for_process(process, false)?.0, desktop_token()?.0)
 }
 
+pub(super) fn process_is_elevated(process: HANDLE) -> Outcome<bool> {
+    let token = token_for_process(process, false)?;
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+        .map_err(error)?;
+    }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
 pub(super) fn as_user<T>(f: impl FnOnce() -> Outcome<T>) -> Outcome<T> {
     struct Revert;
     impl Drop for Revert {

@@ -12,6 +12,21 @@ test('Windows manifests inherit the shell token and have no auto-start plugin', 
   assert.doesNotMatch(read('src-tauri/capabilities/default.json'), /autostart:/);
 });
 
+test('ordinary startup can reuse a hardware window without another UAC request', () => {
+  const start = read('src-tauri/src/system/manager/activation.rs').split('#[cfg(test)]')[0];
+  const desktop = read('src-tauri/src/system/desktop_session.rs');
+  const app = read('src-tauri/src/lib.rs');
+  assert.match(desktop, /wants_hardware\(std::env::args_os\(\)\.skip\(1\)\)/);
+  assert.match(start, /if background \{\s+return false;/);
+  assert.ok(start.indexOf('reuse(identifier, hardware)') < start.indexOf('handoff::launch(0)'));
+  assert.match(start, /same_desktop_process\(process\)\?/);
+  assert.match(start, /process_is_elevated\(process\)\?/);
+  assert.match(start, /OpenEventW\(EVENT_MODIFY_STATE/);
+  assert.match(start, /request_main_window\(&window, MainWindowMode::Preferred\)/);
+  assert.doesNotMatch(start, /ChangeWindowMessageFilter|SendMessageW|ShellExecuteExW|schtasks|Command::new/);
+  assert.match(app, /activation::listen\(app\.handle\(\)\)/);
+});
+
 test('the standard-user entry registers no firmware, extension, or startup mutation IPC', () => {
   const standard = read('src-tauri/src/system/desktop_session.rs');
   const handlers = standard.slice(standard.indexOf('.invoke_handler('), standard.indexOf('.setup('));
