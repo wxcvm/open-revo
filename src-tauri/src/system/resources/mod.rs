@@ -115,6 +115,8 @@ struct Monitor {
 static MONITOR: OnceLock<Monitor> = OnceLock::new();
 
 pub fn start(dir: PathBuf) {
+    #[cfg(windows)]
+    super::manager::taskmgr_guard::start();
     if MONITOR
         .set(Monitor {
             state: Mutex::new(State::default()),
