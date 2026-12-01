@@ -35,3 +35,11 @@
 管理接口不接入插件桥，也不改动风扇、网络或刷新率。
 
 浏览器回归命令：node tools/manager-ui.test.cjs（沿用仓库测试的 Playwright 依赖）。原生测试筛选 system::manager；交互式 Windows 上可单独运行忽略的 manager_live_read_windows_providers 与 manager_live_recycle_transfer。后者只将单个临时夹具移入 Windows 回收站。
+
+## 任务管理器残留守护
+
+资源去向页提供独立开关与处理记录。新安装默认关闭；开启后每 15 秒检查当前桌面用户和会话中、完整路径为 Windows 系统目录 Taskmgr.exe 的实例。至少三个已核实实例、其中两个没有可见窗口时，才处理已启动两分钟且连续两次检查仍在的后台实例，每次最多八个，并始终保留可见窗口和最新实例。处理前再次核对同一进程句柄的路径、用户、创建时间与窗口状态，确认退出后才记为成功。十分钟最多确认结束 128 个；超限暂停至下一窗口。
+
+本功能不结束其他应用、不清全局缓存，也不自动弹出 UAC。普通权限无法核实或结束管理员实例时会保留；要处理这类实例，需由用户主动打开管理员硬件会话。开关和最多四十条记录保存在当前用户 OpenRevoManager/taskmgr-guard-v1.json。禁用后的检查按钮只读取状态。多个会话使用当前 Windows 会话内的互斥锁避免同时处理。
+
+验证：node tools/taskmgr-guard-ui.test.cjs；Rust 单元测试筛选 taskmgr_guard，包含策略边界、PID 复用、默认设置以及只读的本机进程核实。只读检查不触发结束进程。
