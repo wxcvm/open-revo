@@ -315,6 +315,24 @@ struct Progress {
     allocated: u64,
 }
 #[derive(Serialize)]
+struct CleanupSummary {
+    candidates: usize,
+    allocated: u64,
+    unknown: usize,
+}
+
+fn summarize_cleanup(rows: &[(Row, Candidate)]) -> CleanupSummary {
+    let mut summary = CleanupSummary { candidates: rows.len(), allocated: 0, unknown: 0 };
+    for (row, _) in rows {
+        match row.allocated {
+            Some(bytes) => summary.allocated = summary.allocated.saturating_add(bytes),
+            None => summary.unknown += 1,
+        }
+    }
+    summary
+}
+
+#[derive(Serialize)]
 pub(crate) struct Status {
     id: u64,
     kind: &'static str,
@@ -322,6 +340,7 @@ pub(crate) struct Status {
     scope: String,
     volume: Option<win::Volume>,
     overview: Option<volume_overview::Overview>,
+    cleanup_summary: Option<CleanupSummary>,
     duplicates_requested: bool,
     reviewed_recycle: bool,
     progress: Progress,
@@ -399,6 +418,11 @@ impl Job {
             ),
             volume: self.root.as_ref().and_then(|root| win::volume(root).ok()),
             overview: ok.and_then(|r| r.overview.clone()),
+            cleanup_summary: if self.root.is_none() && state == "complete" {
+                ok.map(|r| summarize_cleanup(&r.cleanup))
+            } else {
+                None
+            },
             duplicates_requested: self.verify_duplicates,
             reviewed_recycle: self.reviewed_recycle,
             progress: Progress {

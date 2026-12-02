@@ -164,6 +164,7 @@ pub fn build_tray_menu(
     let full_panel_item = CheckMenuItem::with_id(app, "mode_full_panel", "🖥️ 完整面板", true, is_expanded, None::<&str>)?;
     let mini_drawer_item = CheckMenuItem::with_id(app, "mode_mini_drawer", "🪟 迷你抽屉", true, !is_expanded, None::<&str>)?;
     let turn_off_screen_item = build_screen_off_item(app)?;
+    let manager_item = MenuItem::with_id(app, "manager-open", "打开管理中心", true, None::<&str>)?;
     let (background_awake_item, timed_awake) = build_background_awake_items(app)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
@@ -201,6 +202,7 @@ pub fn build_tray_menu(
         &[
             &full_panel_item,
             &mini_drawer_item,
+            &manager_item,
             &background_awake_item,
             &timed_awake,
             &turn_off_screen_item,
@@ -229,6 +231,7 @@ pub fn handle_tray_menu_event(
         return;
     }
     match event_id {
+        "manager-open" => super::desktop_session::request_manager(app_handle),
         "mode_full_panel" => {
             crate::log_info!("TRAY", "Menu 'mode_full_panel' (完整面板) clicked");
             crate::system::window::switch_to_full_panel(app_handle);

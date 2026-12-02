@@ -1,47 +1,40 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $warnings = [Collections.Generic.List[string]]::new()
+function Get-EventFieldMap($item) {
+    $map = @{}
+    foreach ($field in ([xml]$item.ToXml()).Event.EventData.Data) {
+        if ($field.Name) { $map[[string]$field.Name] = [string]$field.'#text' }
+    }
+    return $map
+}
+function Optional-Bool($text) {
+    if ($text -in @('true', '1')) { return $true }
+    if ($text -in @('false', '0')) { return $false }
+    return $null
+}
+function Optional-NonNegative($text) {
+    $number = [long]0
+    if ([long]::TryParse($text, [ref]$number) -and $number -ge 0) { return $number }
+    return $null
+}
 switch ($env:OPENREVO_MANAGER_QUERY) {
     'apps' {
         $rows = [Collections.Generic.List[object]]::new()
-        $paths = @(
-            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-        )
-        foreach ($path in $paths) {
-            foreach ($p in @(Get-ItemProperty -Path $path -ErrorAction SilentlyContinue)) {
-                if (!$p.DisplayName -or $p.SystemComponent -eq 1) { continue }
-                $scope = if ($path.StartsWith('HKCU')) { 'user' } else { 'machine' }
-                $key = $null
-                if ($p.WindowsInstaller -eq 1 -and $p.NoRemove -ne 1 -and $p.PSChildName -match '^\{[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\}$') {
-                    $msiScope = if ($path.Contains('WOW6432Node')) { 'machine32' } else { $scope }
-                    $key = 'msi:{0}:{1}' -f $msiScope, $p.PSChildName
-                }
-                $rows.Add(@{
-                    name = [string]$p.DisplayName
-                    publisher = [string]$p.Publisher
-                    version = [string]$p.DisplayVersion
-                    kind = 'desktop'
-                    scope = $scope
-                    removal_key = $key
-                })
-            }
-        }
         try {
             foreach ($p in (Get-AppxPackage | Where-Object { !$_.IsFramework -and !$_.IsResourcePackage })) {
                 $key = if (!$p.NonRemovable -and !$p.IsDevelopmentMode) { 'msix:' + $p.PackageFullName } else { $null }
-                $rows.Add(@{name=[string]$p.Name; publisher=[string]$p.PublisherId; version=[string]$p.Version; kind='msix'; scope='user'; removal_key=$key})
+                $rows.Add(@{name=[string]$p.Name; publisher=[string]$p.PublisherId; version=[string]$p.Version; kind='msix'; scope='user'; removal_key=$key; entry_id=[string]$p.PackageFullName})
             }
         } catch {
             $warnings.Add('AppX inventory unavailable; showing registered packaged Start apps where available: ' + $_.Exception.Message)
             try {
                 foreach ($a in (Get-StartApps | Where-Object { $_.AppID -match '^[^!]+_[a-zA-Z0-9]{13}![^!]+$' })) {
-                    $rows.Add(@{name=[string]$a.Name; publisher=''; version=''; kind='start_msix'; scope='user'})
+                    $rows.Add(@{name=[string]$a.Name; publisher=''; version=''; kind='start_msix'; scope='user'; entry_id=[string]$a.AppID})
                 }
             } catch { $warnings.Add('Packaged Start apps: ' + $_.Exception.Message) }
         }
-        $data = @{ rows=@($rows | Sort-Object -Property { $_.name },{ $_.version },{ $_.scope } -Unique | Select-Object -First 3000); warnings=$warnings.ToArray() }
+        $data = @{ rows=@($rows | Sort-Object -Property { $_.name },{ $_.entry_id } | Select-Object -First 3000); warnings=$warnings.ToArray() }
     }
     'startup' {
         $rows = [Collections.Generic.List[object]]::new()
@@ -118,6 +111,10 @@ switch ($env:OPENREVO_MANAGER_QUERY) {
             @{ source='Display'; log='System'; id=4101; kind='display' },
             @{ source='Microsoft-Windows-WER-SystemErrorReporting'; log='System'; id=1001; kind='bugcheck' },
             @{ source='Microsoft-Windows-Kernel-Power'; log='System'; id=41; kind='power' },
+            @{ source='Microsoft-Windows-Kernel-Power'; log='System'; id=506; kind='standby_enter' },
+            @{ source='Microsoft-Windows-Kernel-Power'; log='System'; id=507; kind='standby_exit' },
+            @{ source='Microsoft-Windows-Kernel-Power'; log='System'; id=172; kind='standby_network' },
+            @{ source='Microsoft-Windows-Power-Troubleshooter'; log='System'; id=1; kind='system_wake' },
             @{ source='EventLog'; log='System'; id=6008; kind='shutdown' },
             @{ source='Application Error'; log='Application'; id=1000; kind='application' },
             @{ source='Application Hang'; log='Application'; id=1002; kind='hang' },
@@ -135,8 +132,24 @@ switch ($env:OPENREVO_MANAGER_QUERY) {
                         if ($detail.Length -gt 200) { $detail = $detail.Substring(0, 200) }
                     }
                     if (!$e.TimeCreated) { continue }
+                    $standby = $null
+                    if ($rule.kind -like 'standby_*' -or $rule.kind -eq 'system_wake') {
+                        $fmap = Get-EventFieldMap $e
+                        $detail = ([string]$e.Message -replace '\s+', ' ').Trim()
+                        if ($detail.Length -gt 320) { $detail = $detail.Substring(0, 320) }
+                        $standby = @{
+                            reason_code=Optional-NonNegative $fmap['Reason']
+                            entered=Optional-Bool $fmap['SleepEntered']
+                            disconnected=Optional-Bool $fmap['DisconnectedStandby']
+                            on_ac=Optional-Bool $fmap['PowerStateAc']
+                            sleep_us=Optional-NonNegative $fmap['SleepDurationInUs']
+                            screen_off_us=Optional-NonNegative $fmap['ScreenOffDurationInUs']
+                            scenario=Optional-NonNegative $fmap['ScenarioInstanceIdV2']
+                            boot=Optional-NonNegative $fmap['BootId']
+                        }
+                    }
                     $rows.Add(@{ time_ms=([DateTimeOffset]$e.TimeCreated).ToUnixTimeMilliseconds(); kind=$rule.kind; source=$rule.source;
-                        event_id=[int]$e.Id; record=[long]$e.RecordId; detail=$detail })
+                        event_id=[int]$e.Id; record=[long]$e.RecordId; detail=$detail; standby=$standby })
                 }
             } catch {
                 if ($_.FullyQualifiedErrorId -notmatch '^NoMatchingEventsFound') {

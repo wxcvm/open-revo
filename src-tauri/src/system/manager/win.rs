@@ -13,11 +13,11 @@ use std::{
 use windows::{
     core::{PCWSTR, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE, HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE, HWND, LPARAM, WPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Security::{
             DuplicateTokenEx, EqualSid, GetTokenInformation, ImpersonateLoggedOnUser, RevertToSelf,
-            SecurityImpersonation, TokenElevation, TokenImpersonation, TokenUser, TOKEN_DUPLICATE,
-            TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_QUERY, TOKEN_USER,
+            SecurityImpersonation, TokenElevation, TokenImpersonation, TokenPrimary, TokenUser, TOKEN_ASSIGN_PRIMARY,
+            TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             FileCompressionInfo, FileIdInfo, FileStandardInfo, GetDiskFreeSpaceExW, GetDriveTypeW,
@@ -33,9 +33,10 @@ use windows::{
             SystemInformation::GetSystemDirectoryW,
             ProcessStatus::{EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Threading::{
-                GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-                QueryFullProcessImageNameW, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+                CreateProcessWithTokenW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
+                OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, WaitForSingleObject,
+                CREATE_NO_WINDOW, LOGON_WITH_PROFILE, PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, STARTUPINFOW,
             },
         },
         UI::{
@@ -50,7 +51,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 EnumWindows, GetShellWindow, GetWindowThreadProcessId, IsWindowVisible,
-                MessageBoxW, PostMessageW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
+                MessageBoxW, PostMessageW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
                 SW_SHOWNORMAL, WM_CLOSE,
             },
         },
@@ -166,6 +167,73 @@ pub(super) fn verify_account() -> Outcome<()> {
 
 pub(super) fn same_desktop_process(process: HANDLE) -> Outcome<()> {
     same_account(token_for_process(process, false)?.0, desktop_token()?.0)
+}
+
+pub(super) fn current_elevated() -> Outcome<bool> {
+    process_is_elevated(unsafe { GetCurrentProcess() })
+}
+
+/// Run only our own typed helper under the same user's standard Explorer token.
+/// The command contains the code-owned flag and a fixed-format inventory ID;
+/// no registry command or caller-supplied executable is sent to this function.
+pub(super) fn run_desktop_uninstaller_helper(flag: &str, id: &str) -> Outcome<u32> {
+    if flag != super::desktop_apps::HELPER || !super::desktop_apps::valid_key(id) || !current_elevated()? {
+        return Err("无效的标准权限卸载请求。".into());
+    }
+    let mut shell_pid = 0;
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_pid)) };
+    if shell_pid == 0 {
+        return Err("找不到当前 Windows 桌面会话。".into());
+    }
+    let shell = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid) }.map_err(error)?);
+    let system = system_dir()?;
+    let explorer = system.parent().ok_or("Windows 目录无法核对。")?.join("explorer.exe");
+    if process_is_elevated(shell.0)? || !process_image(shell.0).is_some_and(|image|
+        image.as_os_str().eq_ignore_ascii_case(explorer.as_os_str()))
+    {
+        return Err("无法确认标准权限的 Windows Explorer。".into());
+    }
+    let token = token_for_process(shell.0, true)?;
+    same_account(token.0, token_for_process(unsafe { GetCurrentProcess() }, false)?.0)?;
+    let mut copy = HANDLE::default();
+    unsafe {
+        DuplicateTokenEx(
+            token.0, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, None,
+            SecurityImpersonation, TokenPrimary, &mut copy,
+        ).map_err(error)?;
+    }
+    let token = Handle(copy);
+    let image = checked_path(&std::env::current_exe().map_err(error)?)?;
+    let exe = wide(image.as_os_str());
+    let mut args = wide(format!("\"{}\" {flag} {id}", image.display()));
+    if args.len() > 1024 {
+        return Err("OpenRevo 的安装路径太长，无法启动卸载帮助进程。".into());
+    }
+    let cwd = wide(system.as_os_str());
+    let desktop = &mut wide(r"WinSta0\Default");
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: PWSTR(desktop.as_mut_ptr()),
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessWithTokenW(
+            token.0, LOGON_WITH_PROFILE, PCWSTR(exe.as_ptr()), PWSTR(args.as_mut_ptr()),
+            CREATE_NO_WINDOW, None, PCWSTR(cwd.as_ptr()), &startup, &mut info,
+        ).map_err(|e| format!("Windows 未能启动标准权限助手：{e}"))?;
+    }
+    let process = Handle(info.hProcess);
+    let _thread = Handle(info.hThread);
+    match unsafe { WaitForSingleObject(process.0, 10 * 60 * 1000) } {
+        WAIT_OBJECT_0 => {
+            let mut codes = 0;
+            unsafe { GetExitCodeProcess(process.0, &mut codes) }.map_err(error)?;
+            Ok(codes)
+        }
+        WAIT_TIMEOUT => Err("Windows 未返回卸载请求结果；如确认窗口仍在，请先处理该窗口。".into()),
+        _ => Err("未能核对 Windows 卸载帮助进程。".into()),
+    }
 }
 
 pub(super) fn process_is_elevated(process: HANDLE) -> Outcome<bool> {
@@ -581,7 +649,7 @@ pub(super) fn confirm(owner: usize, title: &str, message: &str) -> bool {
             HWND(owner as _),
             PCWSTR(wide(message).as_ptr()),
             PCWSTR(wide(title).as_ptr()),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | if owner == 0 { MB_SETFOREGROUND } else { Default::default() },
         ) == IDYES
     }
 }

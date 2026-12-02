@@ -31,10 +31,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       const quick = () => ({ audio: { value: { device: 'fixture-speaker', volume: volumeLevel, muted }, problem: null },
         power: { value: power, problem: null } });
       let disabled = false, polls = 0, cancel = false, pending;
+      let uninstallJob = null, uninstallChecks = 0;
+      const desktopKey = 'desktop:' + 'a'.repeat(64);
+      const standby = { reason_code: 1, entered: true, disconnected: true, on_ac: false,
+        sleep_us: 266729578, screen_off_us: 290145, scenario: 104, boot: 12 };
       window.calls = [];
       const status = (kind, state) => ({ id: kind === 'cleanup' ? 45 : 43, kind, state,
         scope: kind === 'cleanup' ? '当前用户' : 'D:\\scratch', volume: drive, total: [1, 1, 2, 1], notes: [],
         duplicates_requested: !!target?.verify_duplicates,
+        cleanup_summary: kind === 'cleanup' && state === 'complete' ? { candidates: 1, allocated: 2097152, unknown: 0 } : null,
         overview: target?.kind === 'volume' && state === 'partial' ?
           { current, previous, save_available: true, saved, notice: null } : null,
         progress: { files: 82, skipped: 1, logical: 2048000, allocated: 2097152 },
@@ -62,9 +67,38 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             antivirus: 'good', firewall: 'unavailable', volumes: [drive] };
           case 'manager_inventory':
             if (args.kind === 'health') return { updates: [{ time_ms: time, title: 'Fixture Update', result: 2 }], warnings: [] };
-            if (args.kind === 'events') return { rows: [{ time_ms: time, kind: 'display', source: 'Display', event_id: 4101, record: 314, detail: 'Fixture driver' }], warnings: [] };
+            if (args.kind === 'events') return { rows: [
+              { time_ms: time, kind: 'display', source: 'Display', event_id: 4101, record: 314, detail: 'Fixture driver' },
+              { time_ms: time, kind: 'standby_exit', source: 'Kernel-Power', event_id: 507, record: 316, detail: 'Fixture wake', standby },
+              { time_ms: time - 267000, kind: 'standby_enter', source: 'Kernel-Power', event_id: 506, record: 315, detail: 'SC_MONITORPOWER',
+                standby: { ...standby, entered: null, disconnected: null, sleep_us: null, screen_off_us: null } },
+            ], warnings: [] };
             if (args.kind === 'startup') return { rows: [{ name: 'Fixture Service', source: 'service', detail: 'FixtureSvc', state: 'Running' }], warnings: [] };
-            return { rows: [{ name: 'Fixture Game', publisher: 'Example', version: '1.8', kind: 'desktop', scope: 'user' }], warnings: [] };
+            return { rows: [
+              { name: 'Another Fixture', publisher: 'Example', version: '2', kind: 'desktop', scope: 'machine32' },
+              ...(uninstallChecks > 1 ? [] : [{ entry_id: 'exm', name: 'Fixture Game', publisher: 'Example', version: '1.8',
+                kind: 'desktop', scope: 'user', estimated_bytes: 3 * gib, removal_key: desktopKey }]),
+            ], warnings: [] };
+          case 'manager_connection': return { captured_ms: time, routes_read: true, route_total: 1, profiles_read: true, dns_read: true,
+            routes: [{ family: 4, index: 3, interface: 'Fixture Ethernet', prefix: '0.0.0.0/0',
+              next_hop: '192.0.2.1', route_metric: 5, interface_metric: 15, total_metric: 20 }],
+            profiles: [{ index: 3, interface: 'Fixture Ethernet', ipv4: 'Internet', ipv6: 'NoTraffic' }],
+            dns: [{ index: 3, family: 4, interface: 'Fixture Ethernet', servers: ['192.0.2.53'] }],
+            split_default: [], proxy_manual: false, proxy_pac: true, warnings: [] };
+          case 'manager_maintenance_status': return args.lane === 'apps' ? uninstallJob : null;
+          case 'manager_maintenance_start': {
+            const action = args.action;
+            if (action.kind !== 'uninstall' || action.key !== desktopKey || action.name !== 'Fixture Game') throw new Error('Wrong uninstall target');
+            return uninstallJob = { id: 78, state: 'complete', started_ms: time, finished_ms: time,
+              result: { name: action.name, removed: false, reboot_required: false, code: null, desktop_handoff: true, readback: 'submitted' },
+              error: null };
+          }
+          case 'manager_uninstall_readback': {
+            if (!uninstallJob || args.id !== uninstallJob.id) throw new Error('Wrong readback job');
+            const removed = ++uninstallChecks === 2;
+            uninstallJob = { ...uninstallJob, result: { ...uninstallJob.result, removed, readback: removed ? 'removed' : 'changed' } };
+            return uninstallJob;
+          }
           case 'manager_startup': return { rows: [{ name: 'Fixture Startup', id: 'id', source: 'user-run', detail: 'Demo',
             state: disabled ? 'backup' : 'registered', action: disabled ? 'restore' : 'disable' }], warnings: [] };
           case 'manager_peaks': return [{ time_ms: time - 1, metric: 'cpu', value: 53 }];
@@ -72,7 +106,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
           case 'manager_scan': target = args.target; saved = false; polls = 0; cancel = false; return status(args.target.kind === 'cleanup' ? 'cleanup' : 'space', 'running');
           case 'manager_save_volume_snapshot': saved = true; return status('space', 'partial');
           case 'manager_scan_cancel': cancel = true; return;
-          case 'manager_scan_status': return args.id === 45 ? status('cleanup', 'complete') : status('space', cancel ? 'canceled' : ++polls >= 2 ? 'partial' : 'running');
+          case 'manager_scan_status': return args.id === 45 ? status('cleanup', cancel ? 'canceled' : 'complete') : status('space', cancel ? 'canceled' : ++polls >= 2 ? 'partial' : 'running');
           case 'manager_scan_page': return args.section === 'duplicates' ?
             [{ ...row, group: 1 }, { ...row, id: 18, path: 'D:\\scratch\\Duplicate.tmp', group: 1 }] : [row];
           case 'manager_preview':
@@ -132,6 +166,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await b('停止保活').waitFor(); // Black screen does not stop the task lease.
     await b('停止保活').click();
     await b('开启保活').waitFor();
+    await b('开始全面体检').click();
+    await p.getByText(/1 个可回收候选 · 已知占盘/).waitFor();
+    assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_apply').length), 0);
+    await b('预览首批回收（最多 40 项）').click();
+    const quickCleanup = p.getByRole('dialog', { name: '移入 Windows 回收站' });
+    await quickCleanup.getByText('Fixture.tmp', { exact: true }).waitFor();
+    assert.deepEqual(await p.evaluate(() => window.calls.findLast(([c]) => c === 'manager_preview')[1].action),
+      { kind: 'cleanup', job_id: 45, ids: [17] });
+    await b('取消', quickCleanup).click();
     await tab('资源去向');
     await p.getByText(/≥ 1(?:\.0)? KiB/).waitFor();
     await b(/Fixture.exe（2 个进程）/).click();
@@ -181,8 +224,29 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await p.getByText('Fixture Game').waitFor();
     await p.getByRole('searchbox', { name: '搜索软件' }).fill('not-found');
     await p.getByText('没有匹配的可见条目。').waitFor();
+    await p.getByRole('searchbox', { name: '搜索软件' }).fill('');
+    await p.getByRole('checkbox', { name: '仅显示可直接卸载' }).check();
+    assert.equal(await p.getByText('Another Fixture').count(), 0);
+    await b('卸载 Fixture Game').click();
+    await p.getByText(/原安装登记仍在/).waitFor();
+    assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_shell').length), 0);
+    await b('核对卸载结果').click();
+    await p.getByText(/安装登记已变化，不能确认卸载/).waitFor();
+    await b('核对卸载结果').click();
+    await p.getByText(/对应安装登记已移除/).waitFor();
+    await p.getByText('没有匹配的可见条目。').waitFor();
     await b('打开 Windows 卸载界面').click();
-    await tab('故障时间线');
+    await tab('网络诊断');
+    assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_connection').length), 0);
+    await b('读取本机网络').click();
+    await p.getByText('192.0.2.1', { exact: true }).waitFor();
+    await p.getByText(/192\.0\.2\.53/).waitFor();
+    await b('检查待机断连记录').click();
+    assert.equal(await p.getByLabel('事件类别').inputValue(), 'standby');
+    await b(/退出现代待机/).click();
+    await p.getByText(/266\.7 秒/).waitFor();
+    await p.getByText(/同一启动周期和待机场景/).waitFor();
+    await p.getByLabel('事件类别').selectOption('all');
     await b(/显示驱动重置/).click();
     await p.getByText('事件前后两分钟的实测分钟峰值').waitFor();
     await tab('操作记录');
@@ -191,7 +255,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await p.setViewportSize({ width: 430, height: 640 });
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
     assert.deepEqual(errors, []);
-    console.log('PASS management center: session permissions, awake readback, grouped telemetry, scan cancellation, volume delta/save, explicit hashing, maintenance and narrow layout');
+    console.log('PASS management center: health scan and preview, permissions, awake, storage, startup, exact desktop uninstall/readback, network and standby evidence, narrow layout');
   } finally {
     if (browser) await browser.close();
     await server.close();

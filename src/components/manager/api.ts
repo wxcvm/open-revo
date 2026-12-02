@@ -9,9 +9,27 @@ export type WindowsInventory<T> = { rows: T[]; warnings: string[] };
 export type Startup = {
   id?: string; name: string; source: string; detail: string; state: string; action?: 'disable' | 'restore';
 };
-export type AppInfo = { name: string; publisher: string; version: string; kind: 'desktop' | 'msix' | 'start_msix'; scope: string; removal_key?: string | null };
+export type AppInfo = {
+  entry_id?: string; name: string; publisher: string; version: string;
+  kind: 'desktop' | 'msix' | 'start_msix'; scope: string; removal_key?: string | null;
+  estimated_bytes?: number | null;
+};
 export type WindowsEvent = {
   time_ms: number; kind: string; source: string; event_id: number; record: number; detail: string;
+  standby?: { reason_code: number | null; entered: boolean | null; disconnected: boolean | null;
+    on_ac: boolean | null; sleep_us: number | null; screen_off_us: number | null;
+    scenario: number | null; boot: number | null } | null;
+};
+type ConnectionInterface = { index: number; interface: string };
+export type Connection = {
+  captured_ms: number; warnings: string[];
+  routes_read: boolean; profiles_read: boolean; dns_read: boolean; route_total: number;
+  routes: (ConnectionInterface & { family: number; prefix: string; next_hop: string; route_metric: number;
+    interface_metric: number | null; total_metric: number | null })[];
+  profiles: (ConnectionInterface & { ipv4: string; ipv6: string })[];
+  dns: (ConnectionInterface & { family: number; servers: string[] })[];
+  split_default: (ConnectionInterface & { family: number })[];
+  proxy_manual: boolean | null; proxy_pac: boolean | null;
 };
 export type Peak = { time_ms: number; metric: 'memory' | 'cpu' | 'disk' | 'network'; value: number };
 export type UpdateInfo = { time_ms: number; title: string; result: number; source?: string };
@@ -47,6 +65,7 @@ export type Scan = {
   id: number; kind: 'space' | 'cleanup'; state: 'running' | 'canceling' | 'canceled' | 'partial' | 'complete' | 'failed';
   scope: string; volume?: Volume | null; overview?: VolumeOverview | null; duplicates_requested?: boolean; notes: string[]; error?: string | null; total: number[];
   reviewed_recycle?: boolean;
+  cleanup_summary?: { candidates: number; allocated: number; unknown: number } | null;
   progress: { files: number; skipped: number; logical: number; allocated: number };
   stats?: { files: number; logical: number; allocated: number; skipped: number; aliases: number;
     unknown_allocation: number; uncategorized: number; cleanup_limited: boolean; duplicates_limited: boolean } | null;
@@ -84,7 +103,10 @@ export type UpdateCatalog = {
 export type InstallResult = {
   reboot_required: boolean; rows: { key: string; title: string; state: string; code: number | null; hresult?: string }[];
 };
-export type RemovalResult = { name: string; removed: boolean; reboot_required: boolean; code: number };
+export type RemovalResult = {
+  name: string; removed: boolean; reboot_required: boolean; code: number | null;
+  desktop_handoff?: boolean; readback?: 'submitted' | 'removed' | 'changed' | null; warning?: string | null;
+};
 export type Tool = 'calculator' | 'capture' | 'task_manager' | 'default_apps';
 export type ToolAction = { kind: 'open_toolbar' | 'open_manager' } | { kind: 'launch'; tool: Tool };
 export type PopupRow = { id: number; title: string; app: string; class: string; expires_ms: number | null };
@@ -104,9 +126,11 @@ export const manager = {
   setQuickControl: (action: ControlAction) => invoke<ControlSnapshot>('manager_set_quick_control', { action }),
   saveVolume: (id: number) => invoke<Scan>('manager_save_volume_snapshot', { id }),
   health: () => invoke<Health>('manager_health'),
+  connection: () => invoke<Connection>('manager_connection'),
   protection: () => invoke<Protection>('manager_protection'),
   maintenance: <T>(lane: MaintenanceLane) => invoke<MaintenanceJob<T> | null>('manager_maintenance_status', { lane }),
   startMaintenance: <T>(action: MaintenanceRequest) => invoke<MaintenanceJob<T>>('manager_maintenance_start', { action }),
+  uninstallReadback: (id: number) => invoke<MaintenanceJob<RemovalResult>>('manager_uninstall_readback', { id }),
   tools: (action: ToolAction) => invoke<void>('manager_tools', { action }),
   popups: (action?: PopupAction) => invoke<Popups>('manager_popups', { action: action ?? null }),
   associations: () => invoke<Association[]>('manager_associations'),

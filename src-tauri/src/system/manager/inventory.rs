@@ -23,12 +23,35 @@ pub(super) fn collect(kind: &str, hours: u16) -> win::Outcome<Value> {
     if !matches!(kind, "apps" | "startup" | "events" | "health") || !matches!(hours, 1 | 24 | 168) {
         return Err("未知维护数据源".into());
     }
-    provider(
+    let packaged = provider(
         include_str!("inventory.ps1"),
         kind,
         &[("OPENREVO_MANAGER_QUERY", kind.to_owned()), ("OPENREVO_MANAGER_RANGE", hours.to_string())],
         Duration::from_secs(18),
-    )
+    );
+    if kind != "apps" {
+        return packaged;
+    }
+    let (desktop, mut warnings) = super::desktop_apps::inventory()?;
+    let mut rows: Vec<Value> = desktop.into_iter().map(|row| serde_json::json!(row)).collect();
+    match packaged {
+        Ok(mut packaged) => {
+            if let Some(rows_msix) = packaged.get_mut("rows").and_then(Value::as_array_mut) {
+                rows.append(rows_msix);
+            }
+            if let Some(notes) = packaged.get("warnings").and_then(Value::as_array) {
+                warnings.extend(notes.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        Err(error) => warnings.push(format!("MSIX 软件清单未取得：{error}")),
+    }
+    rows.sort_by_cached_key(|row| (row["name"].as_str().unwrap_or("").to_lowercase(),
+        row["entry_id"].as_str().unwrap_or("").to_owned()));
+    Ok(serde_json::json!({ "rows": rows, "warnings": warnings }))
+}
+
+pub(super) fn connection() -> win::Outcome<Value> {
+    provider(include_str!("connection.ps1"), "connection", &[], Duration::from_secs(16))
 }
 
 pub(super) fn provider(
@@ -175,6 +198,11 @@ mod tests {
     fn manager_live_read_windows_providers() {
         let base = health().unwrap();
         assert!(base.memory.is_some() && !base.volumes.is_empty());
+        let connection = connection().expect("Windows connection state");
+        assert!(connection["captured_ms"].as_u64().is_some());
+        for key in ["routes", "profiles", "dns", "split_default", "warnings"] {
+            assert!(connection[key].is_array(), "{key}");
+        }
         for provider in ["health", "apps", "startup", "events"] {
             let record = collect(provider, 24).unwrap_or_else(|e| panic!("{provider}: {e}"));
             let list = record

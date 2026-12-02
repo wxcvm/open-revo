@@ -1,5 +1,5 @@
 //! Explicit, typed desktop maintenance. Script text is bundled; inputs are data.
-use super::{inventory, now_ms, serial, win};
+use super::{desktop_apps, inventory, now_ms, serial, win};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +32,8 @@ pub(crate) struct Job {
     finished_ms: Option<u64>,
     result: Option<Value>,
     error: Option<String>,
+    #[serde(skip)]
+    desktop_check: Option<desktop_apps::Registration>,
 }
 
 fn jobs() -> &'static Mutex<BTreeMap<Lane, Job>> {
@@ -65,6 +67,35 @@ pub(super) fn status(lane: Lane) -> Option<Job> {
 
 pub(super) fn running() -> bool {
     jobs().lock().values().any(|job| job.state == "running")
+}
+
+fn removal_result(registration: &desktop_apps::Registration) -> Value {
+    let (readback, warning) = match registration.readback() {
+        Ok(state) => (Some(state), None),
+        Err(error) => (None, Some(error)),
+    };
+    serde_json::json!({
+        "name": registration.name,
+        "removed": readback == Some(desktop_apps::Readback::Removed),
+        "reboot_required": false,
+        "code": null,
+        "desktop_handoff": true,
+        "readback": readback,
+        "warning": warning,
+    })
+}
+
+pub(super) fn read_uninstall(id: u64) -> win::Outcome<Job> {
+    let registration = status(Lane::Apps)
+        .filter(|job| job.id == id && job.state == "complete")
+        .and_then(|job| job.desktop_check)
+        .ok_or("没有可核对的桌面卸载任务。")?;
+    let result = removal_result(&registration);
+    let mut all = jobs().lock();
+    let job = all.get_mut(&Lane::Apps).filter(|job| job.id == id)
+        .ok_or("已切换卸载任务。")?;
+    job.result = Some(result);
+    Ok(job.clone())
 }
 
 pub(super) fn launch(owner: usize, action: Request) -> win::Outcome<Job> {
@@ -135,21 +166,22 @@ pub(super) fn launch(owner: usize, action: Request) -> win::Outcome<Job> {
             )
         }
         Request::Uninstall { key, name } => {
+            let desktop = desktop_apps::valid_key(&key);
             if key.len() > 360
                 || name.trim().is_empty()
                 || name.len() > 512
                 || name.chars().any(char::is_control)
-                || !(key.starts_with("msi:") || key.starts_with("msix:"))
+                || !(desktop || key.starts_with("msi:") || key.starts_with("msix:"))
                 || !key
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b":_.{}-".contains(&c))
             {
-                return Err("没有有效的 MSI/MSIX 卸载标识。".into());
+                return Err("没有有效的软件卸载标识。".into());
             }
             let message = format!("卸载 {name}？\n\n卸载程序可能同时移除应用的本地数据。关闭此应用，并保存工作后继续。");
             (
                 Lane::Apps,
-                "uninstall",
+                if desktop { "desktop_uninstall" } else { "uninstall" },
                 serde_json::json!({ "key": key, "name": name }),
                 Some(message),
                 Duration::from_secs(3600),
@@ -164,6 +196,7 @@ pub(super) fn launch(owner: usize, action: Request) -> win::Outcome<Job> {
         finished_ms: None,
         result: None,
         error: None,
+        desktop_check: None,
     };
     {
         let mut all = jobs().lock();
@@ -180,8 +213,16 @@ pub(super) fn launch(owner: usize, action: Request) -> win::Outcome<Job> {
     let spawned = std::thread::Builder::new()
         .name(format!("manager-{operation}"))
         .spawn(move || {
-            let run = || -> win::Outcome<Option<Value>> {
+            let run = || -> win::Outcome<Option<(Value, Option<desktop_apps::Registration>)>> {
                 win::verify_account()?;
+                let desktop = if operation == "desktop_uninstall" {
+                    Some(desktop_apps::select(
+                        args["key"].as_str().ok_or("缺少桌面卸载标识。")?,
+                        Some(args["name"].as_str().ok_or("缺少软件名称。")?),
+                    )?)
+                } else {
+                    None
+                };
                 let _exclusive = if message.is_some() {
                     Some(
                         super::apply_lock()
@@ -191,21 +232,26 @@ pub(super) fn launch(owner: usize, action: Request) -> win::Outcome<Job> {
                 } else {
                     None
                 };
-                if message
-                    .as_ref()
-                    .is_some_and(|m| !win::confirm(owner, "确认 OpenRevo Windows 操作", m))
-                {
+                if let Some(target) = desktop {
+                    if !desktop_apps::launch(owner, &target)? {
+                        return Ok(None);
+                    }
+                    let registration = target.registration;
+                    return Ok(Some((removal_result(&registration), Some(registration))));
+                }
+                if message.as_ref().is_some_and(|m| !win::confirm(owner, "确认 OpenRevo Windows 操作", m)) {
                     return Ok(None);
                 }
-                request(operation, args, timeout).map(Some)
+                request(operation, args, timeout).map(|value| Some((value, None)))
             };
             let result = run();
             if let Some(job) = jobs().lock().get_mut(&lane).filter(|job| job.id == id) {
                 job.finished_ms = Some(now_ms());
                 match result {
-                    Ok(Some(value)) => {
+                    Ok(Some((value, check))) => {
                         job.state = "complete";
                         job.result = Some(value);
+                        job.desktop_check = check;
                     }
                     Ok(None) => job.state = "canceled",
                     Err(error) => {

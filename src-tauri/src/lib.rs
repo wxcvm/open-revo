@@ -70,6 +70,9 @@ impl openrevo_core::CoreEventSink for TauriEventSink {
 }
 
 pub fn run() {
+    if let Some(code) = system::manager::desktop_uninstaller_helper() {
+        std::process::exit(code);
+    }
     use crate::system::desktop_session::{self, Mode};
     let (mode, background) = desktop_session::entry();
     match mode {
@@ -142,11 +145,13 @@ fn run_hardware() {
             crate::system::manager::manager_protection,
             crate::system::manager::manager_maintenance_status,
             crate::system::manager::manager_maintenance_start,
+            crate::system::manager::manager_uninstall_readback,
             crate::system::manager::manager_tools,
             crate::system::manager::manager_popups,
             crate::system::manager::manager_associations,
             crate::system::manager::manager_smart_cleanup,
             crate::system::manager::manager_inventory,
+            crate::system::manager::manager_connection,
             crate::system::manager::manager_startup,
             crate::system::manager::manager_shell,
             crate::system::manager::manager_scan,

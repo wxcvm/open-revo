@@ -97,3 +97,20 @@ test('all screen-off entries go through the same standby capability check', () =
     assert.doesNotMatch(caller(file), /SC_MONITORPOWER|BlockInput|ES_AWAYMODE_REQUIRED/);
   }
 });
+
+test('desktop uninstall never hands a WebView command to an elevated shell', () => {
+  const paths = 'src-tauri/src/';
+  const desktop = read(paths + 'system/manager/desktop_apps.rs').split('#[cfg(test)]')[0];
+  const win = read(paths + 'system/manager/win.rs');
+  const entry = read(paths + 'lib.rs');
+  assert.match(desktop, /select\(&before\.key,\s*Some\(&before\.registration\.name\)\)/);
+  assert.match(desktop, /fn start_verified_image[\s\S]*?win::current_elevated\(\)\?[\s\S]*?ShellExecuteExW/);
+  assert.match(desktop, /fn helper_entry[\s\S]*?confirm_then_dispatch\(0,\s*&target\)/);
+  assert.match(win, /run_desktop_uninstaller_helper[\s\S]*?same_account\(token\.0[\s\S]*?TokenPrimary[\s\S]*?CreateProcessWithTokenW/);
+  assert.ok(entry.indexOf('desktop_uninstaller_helper()') < entry.indexOf('desktop_session::entry()'));
+  for (const file of ['lib.rs', 'system/desktop_session.rs']) {
+    const code = read(paths + file);
+    assert.match(code, /manager::manager_uninstall_readback/);
+    assert.match(code, /manager::manager_connection/);
+  }
+});

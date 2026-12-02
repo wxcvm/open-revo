@@ -115,23 +115,6 @@ export function StorageView({ volumes, job, setJob, open, preview }: {
   const effectiveSection = job?.kind === 'cleanup' ? 'cleanup' : (section === 'cleanup' ? 'tree' : section);
 
   useEffect(() => {
-    if (!jobId || !inProgress) return;
-    let stop = false, timer = 0;
-    const poll = async () => {
-      try {
-        const r = await manager.status(jobId);
-        if (!stop) setJob(r);
-      } catch (e) {
-        if (!stop && !document.hidden) setError(textError(e));
-      } finally {
-        if (!stop) timer = window.setTimeout(poll, document.hidden ? 1500 : 550);
-      }
-    };
-    timer = window.setTimeout(poll, 300);
-    return () => { stop = true; window.clearTimeout(timer); };
-  }, [jobId, inProgress, setJob]);
-
-  useEffect(() => {
     let active = true;
     setRows([]);
     if (!jobId || !done) { setPaging(false); return; }

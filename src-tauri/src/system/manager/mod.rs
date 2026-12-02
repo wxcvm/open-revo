@@ -2,6 +2,7 @@
 //! and accepts only server-owned scan/preview item identifiers for writes.
 pub(crate) mod activation;
 pub(crate) mod handoff;
+mod desktop_apps;
 mod inventory;
 mod maintenance;
 mod popups;
@@ -13,6 +14,10 @@ pub(crate) mod taskmgr_guard;
 mod taskmgr_policy;
 mod volume_overview;
 mod win;
+
+pub(crate) fn desktop_uninstaller_helper() -> Option<i32> {
+    desktop_apps::helper_entry()
+}
 
 pub(crate) fn verify_interactive_account() -> Result<(), String> {
     win::verify_account()
@@ -312,6 +317,12 @@ pub(crate) fn manager_maintenance_start(
     maintenance::launch(owner, action)
 }
 #[tauri::command]
+pub(crate) async fn manager_uninstall_readback(window: WebviewWindow, id: u64) -> Result<maintenance::Job, String> {
+    authorize(&window, true)?;
+    blocking(move || maintenance::read_uninstall(id)).await
+}
+
+#[tauri::command]
 pub(crate) async fn manager_inventory(
     window: WebviewWindow,
     kind: String,
@@ -320,6 +331,12 @@ pub(crate) async fn manager_inventory(
     authorize(&window, true)?;
     blocking(move || inventory::collect(&kind, hours.unwrap_or(24))).await
 }
+#[tauri::command]
+pub(crate) async fn manager_connection(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    authorize(&window, true)?;
+    blocking(inventory::connection).await
+}
+
 #[tauri::command]
 pub(crate) async fn manager_startup(window: WebviewWindow) -> Result<startup::List, String> {
     authorize(&window, true)?;
