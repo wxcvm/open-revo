@@ -5,7 +5,7 @@ import { Moon } from 'lucide-react';
 type Mode = 'blank' | 'monitor_power_off';
 type Variant = 'hardware' | 'drawer' | 'manager';
 const HELP = {
-  blank: '只显示黑色，不关闭背光，也不向 Windows 发送待机命令。按键或移动鼠标恢复。需要任务持续运行时，请先开启「后台任务保活」。',
+  blank: '只显示黑色，不关闭背光，也不向 Windows 发送待机命令。点击黑屏或按 Esc 退出。需要任务持续运行时，请先开启「后台任务保活」。',
   monitor_power_off: '关闭显示器，不更改系统睡眠时限。需要任务持续运行时，请先开启「后台任务保活」。',
 };
 

@@ -287,12 +287,11 @@ pub(crate) fn active() -> bool {
     REQUEST.lock().request.is_some()
 }
 
-pub(super) fn try_active_generation() -> Result<Option<u64>, &'static str> {
+pub(super) fn try_active() -> Result<bool, &'static str> {
     // The black-cover window must not block its Win32 message pump behind a
     // power-plan write on the awake worker. Its next tick can sample again.
     let lease = REQUEST.try_lock().ok_or("保活状态正在更新，请重试。")?;
-    Ok((lease.request.is_some() && !lease.deadline.is_some_and(|end| Instant::now() >= end))
-        .then_some(lease.generation))
+    Ok(lease.request.is_some() && !lease.deadline.is_some_and(|end| Instant::now() >= end))
 }
 
 fn publish(app: &AppHandle, failed: bool) {

@@ -178,7 +178,7 @@ export function BackgroundAwakeControl({ compact = false }: { compact?: boolean 
     </div>}
     {!compact && <small className="awake-power-context">{HELP} 退出 OpenRevo 会释放请求。</small>}
     {!compact && status?.modern_standby && <small className="awake-power-context">
-      S0 设备请用「黑屏」：不发送待机指令，不关闭背光，按键或移动鼠标即可恢复。
+      S0 设备请用「黑屏」：不发送待机指令，不关闭背光，点击黑屏或按 Esc 退出。
     </small>}
     {error && <small className="awake-error" role="alert">{error}</small>}
   </div>;
