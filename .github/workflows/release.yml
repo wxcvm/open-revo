@@ -68,7 +68,7 @@ jobs:
         run: pnpm tauri build --no-bundle
 
       - name: Build NSIS Installer
-        run: pnpm tauri build --bundles nsis
+        run: pnpm tauri:installer
 
       # ------------------------------------------------------------------------
       # [Open Source Code Signing Hook - Reserved for SignPath / Trusted Signing]

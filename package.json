@@ -13,7 +13,8 @@
     "test:native-capabilities": "node --test tools/native-capability-regression.test.cjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build --no-bundle"
+    "tauri:build": "tauri build --no-bundle",
+    "tauri:installer": "tauri build --config src-tauri/tauri.installer.conf.json --bundles nsis"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

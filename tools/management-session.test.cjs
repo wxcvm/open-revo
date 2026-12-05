@@ -12,6 +12,16 @@ test('Windows manifests inherit the shell token and have no auto-start plugin', 
   assert.doesNotMatch(read('src-tauri/capabilities/default.json'), /autostart:/);
 });
 
+test('the opt-in installer uses Program Files without changing the app manifest', () => {
+  const base = JSON.parse(read('src-tauri/tauri.conf.json'));
+  const setup = JSON.parse(read('src-tauri/tauri.installer.conf.json'));
+  assert.equal(base.bundle.active, false);
+  assert.equal(setup.bundle.active, true);
+  assert.deepEqual(setup.bundle.targets, ['nsis']);
+  assert.deepEqual(setup.bundle.windows.nsis, { installMode: 'perMachine' });
+  assert.match(read('.github/workflows/release.yml'), /run: pnpm tauri:installer/);
+});
+
 test('ordinary startup never elevates, and a stuck owner routes to a separate read-only window', () => {
   const start = read('src-tauri/src/system/manager/activation.rs').split('#[cfg(test)]')[0];
   const desktop = read('src-tauri/src/system/desktop_session.rs');
