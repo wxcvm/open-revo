@@ -34,7 +34,9 @@ test('ordinary startup never elevates, and a stuck owner routes to a separate re
   assert.doesNotMatch(recovery, /background_awake|resources::|hardware_panel/);
   assert.match(read('src/manager-entry.tsx'), /mode.get\('recovery'\) === '1' \? <RecoveryView/);
   const manager = read('src-tauri/src/system/manager/mod.rs');
-  assert.match(manager, /if !session.hardware \{[\s\S]*?"standard-manager-webview-v1"[\s\S]*?builder\.data_directory\(data\)/);
+  assert.match(manager, /standard-webview-root\.txt/);
+  assert.match(manager, /if recovery \{ "recovery" \} else \{ "management" \}/);
+  assert.match(manager, /if !session.hardware \{[\s\S]*?builder\.data_directory\(standard_webview_directory\(app, recovery\)\?\)/);
 });
 
 test('the standard-user entry registers no firmware, extension, or startup mutation IPC', () => {

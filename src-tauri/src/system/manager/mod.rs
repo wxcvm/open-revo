@@ -184,6 +184,35 @@ pub(crate) async fn manager_set_quick_control(
     blocking(move || quick_controls::apply(action, hardware)).await
 }
 
+fn standard_webview_directory(app: &tauri::AppHandle, recovery: bool) -> Result<PathBuf, String> {
+    // This override is an ordinary user's local data setting, not a command or
+    // environment override inherited by the elevated hardware runtime.
+    let setting = crate::system::config::get_config_dir().join("standard-webview-root.txt");
+    let root = match std::fs::read_to_string(&setting) {
+        Ok(value) => {
+            use std::path::{Component, Prefix};
+            let root = PathBuf::from(value.trim());
+            let local_disk = matches!(
+                root.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+            );
+            if !local_disk || !root.is_absolute() || root.components().count() < 3 || !root.is_dir() {
+                return Err("standard-webview-root.txt 必须指向已存在的本地专用目录。".into());
+            }
+            let mode = if recovery { "recovery" } else { "management" };
+            root.join(mode)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            app.path().app_local_data_dir().map_err(win::error)?
+        }
+        Err(error) => return Err(format!("读取标准权限 WebView2 目录配置失败：{error}")),
+    };
+    let data = root.join("standard-manager-webview-v1");
+    std::fs::create_dir_all(&data)
+        .map_err(|error| format!("创建管理中心 WebView2 数据目录 {} 失败：{error}", data.display()))?;
+    Ok(data)
+}
+
 pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
     static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _guard = OPEN_LOCK
@@ -215,11 +244,7 @@ pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
     if !session.hardware {
         // Do not reuse the legacy WebView2 environment created by a high
         // integrity hardware process, even if the config identifier is the same.
-        let data = app.path().app_local_data_dir().map_err(win::error)?
-            .join("standard-manager-webview-v1");
-        std::fs::create_dir_all(&data)
-            .map_err(|error| format!("创建管理中心 WebView2 数据目录 {} 失败：{error}", data.display()))?;
-        builder = builder.data_directory(data);
+        builder = builder.data_directory(standard_webview_directory(app, recovery)?);
     }
     let w = builder.build().map_err(|error| format!("{title}窗口创建失败：{error} ({error:?})"))?;
     if recovery {
