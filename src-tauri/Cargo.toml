@@ -90,19 +90,19 @@ path = "src/main.rs"
 # Diagnostics remain runnable with cargo run --example; never ship them in setup.
 [[example]]
 name = "ble_probe"
-path = "src/bin/ble_probe.rs"
+path = "examples/ble_probe.rs"
 
 [[example]]
 name = "hardware_probe"
-path = "src/bin/hardware_probe.rs"
+path = "examples/hardware_probe.rs"
 
 [[example]]
 name = "lighting_probe"
-path = "src/bin/lighting_probe.rs"
+path = "examples/lighting_probe.rs"
 
 [[example]]
 name = "streamer_probe"
-path = "src/bin/streamer_probe.rs"
+path = "examples/streamer_probe.rs"
 
 [profile.release]
 opt-level = "z"

@@ -26,6 +26,8 @@ test('the opt-in installer uses Program Files without changing the app manifest'
   assert.match(cargo, /\[\[bin\]\]\s+name = "open-revo"/);
   for (const name of ['ble_probe', 'hardware_probe', 'lighting_probe', 'streamer_probe']) {
     assert.ok(cargo.includes('[[example]]\nname = "' + name + '"'));
+    assert.ok(fs.existsSync(path.resolve(__dirname, '../src-tauri/examples', name + '.rs')));
+    assert.ok(!fs.existsSync(path.resolve(__dirname, '../src-tauri/src/bin', name + '.rs')));
   }
 });
 
