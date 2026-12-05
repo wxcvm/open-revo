@@ -20,6 +20,13 @@ test('the opt-in installer uses Program Files without changing the app manifest'
   assert.deepEqual(setup.bundle.targets, ['nsis']);
   assert.deepEqual(setup.bundle.windows.nsis, { installMode: 'perMachine' });
   assert.match(read('.github/workflows/release.yml'), /run: pnpm tauri:installer/);
+  const cargo = read('src-tauri/Cargo.toml').replace(/\r\n/g, '\n');
+  assert.match(cargo, /^autobins = false$/m);
+  assert.equal((cargo.match(/^\[\[bin\]\]$/gm) ?? []).length, 1);
+  assert.match(cargo, /\[\[bin\]\]\s+name = "open-revo"/);
+  for (const name of ['ble_probe', 'hardware_probe', 'lighting_probe', 'streamer_probe']) {
+    assert.ok(cargo.includes('[[example]]\nname = "' + name + '"'));
+  }
 });
 
 test('ordinary startup never elevates, and a stuck owner routes to a separate read-only window', () => {

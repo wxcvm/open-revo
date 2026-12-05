@@ -5,6 +5,7 @@ description = "Lightweight Custom Control Center for Mechrevo Laptops"
 license = "GPL-3.0-or-later"
 edition = "2021"
 default-run = "open-revo"
+autobins = false
 
 [lib]
 name = "open_revo_lib"
@@ -85,6 +86,23 @@ windows = { version = "0.58", features = [
 [[bin]]
 name = "open-revo"
 path = "src/main.rs"
+
+# Diagnostics remain runnable with cargo run --example; never ship them in setup.
+[[example]]
+name = "ble_probe"
+path = "src/bin/ble_probe.rs"
+
+[[example]]
+name = "hardware_probe"
+path = "src/bin/hardware_probe.rs"
+
+[[example]]
+name = "lighting_probe"
+path = "src/bin/lighting_probe.rs"
+
+[[example]]
+name = "streamer_probe"
+path = "src/bin/streamer_probe.rs"
 
 [profile.release]
 opt-level = "z"
