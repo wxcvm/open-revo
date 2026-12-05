@@ -44,6 +44,7 @@ test('the standard-user entry registers no firmware, extension, or startup mutat
   const handlers = standard.slice(standard.indexOf('.invoke_handler('), standard.indexOf('.setup('));
   assert.match(handlers, /manager::manager_session/);
   assert.match(handlers, /manager::manager_hardware_panel/);
+  assert.match(handlers, /hardware_overview::manager_hardware_overview/);
   assert.match(handlers, /manager::manager_set_quick_control/);
   assert.match(handlers, /manager::manager_save_volume_snapshot/);
   assert.match(handlers, /background_awake::set_background_awake/);
@@ -64,6 +65,10 @@ test('the standard-user entry registers no firmware, extension, or startup mutat
 test('the hardware switch is bound to the first-party visible manager and explicitly confirmed by Windows', () => {
   const manager = read('src-tauri/src/system/manager/mod.rs');
   const command = manager.slice(manager.indexOf('fn manager_hardware_panel'), manager.indexOf('fn manager_quick_controls'));
+  assert.match(manager, /GetWindowThreadProcessId\(hwnd, Some\(&mut owner\)\)/);
+  assert.match(manager, /owner == std::process::id\(\)/);
+  assert.match(manager, /IsWindowVisible\(hwnd\)\.as_bool\(\)\s+&& !IsIconic\(hwnd\)\.as_bool\(\)/);
+  assert.match(manager, /manager\.html\?view=hardware/);
   assert.match(command, /authorize\(&window, true\)\?/);
   assert.match(command, /hardware_already_running\(&identifier\)\?/);
   assert.match(command, /handoff::launch\(owner\)\?/);

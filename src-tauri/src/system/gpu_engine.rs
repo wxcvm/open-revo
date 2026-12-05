@@ -103,7 +103,12 @@ fn instance_name(pointer: *const u16) -> String {
 
 /// Sum every 3D engine instance of every adapter, clamped to 0..100.
 pub fn sample_usage() -> u32 {
-    let Some(api) = pdh_api() else { return 0 };
+    sample_usage_checked().unwrap_or(0)
+}
+
+/// Distinguish an unavailable or warming-up counter from a measured 0%.
+pub(crate) fn sample_usage_checked() -> Option<u32> {
+    let api = pdh_api()?;
     let mut guard = state().lock();
 
     if guard.is_none() {
@@ -112,11 +117,11 @@ pub fn sample_usage() -> u32 {
         let mut counter = 0isize;
         unsafe {
             if (api.open_query)(std::ptr::null(), 0, &mut query) != 0 {
-                return 0;
+                return None;
             }
             if (api.add_counter)(query, path.as_ptr(), 0, &mut counter) != 0 {
                 (api.close)(query);
-                return 0;
+                return None;
             }
             // Prime the counter: PDH needs two collections before it yields a rate.
             (api.collect)(query);
@@ -128,7 +133,7 @@ pub fn sample_usage() -> u32 {
             warm: false,
             graphics_nodes: Default::default(),
         });
-        return 0;
+        return None;
     }
 
     let collect_failed = match guard.as_mut() {
@@ -137,22 +142,22 @@ pub fn sample_usage() -> u32 {
     };
     if collect_failed {
         *guard = None;
-        return 0;
+        return None;
     }
 
     let poll = match guard.as_mut() {
         Some(poll) => poll,
-        None => return 0,
+        None => return None,
     };
     if !poll.warm {
         poll.warm = true;
-        return 0;
+        return None;
     }
     let poll = guard.as_mut().expect("initialized GPU counters");
     unsafe { read_3d_sum(api, poll) }
 }
 
-unsafe fn read_3d_sum(api: &PdhApi, poll: &mut EnginePoll) -> u32 {
+unsafe fn read_3d_sum(api: &PdhApi, poll: &mut EnginePoll) -> Option<u32> {
     let mut buffer_size = 0u32;
     let mut item_count = 0u32;
     // Size probe intentionally returns PDH_MORE_DATA (0x80000712) with the required size.
@@ -164,7 +169,7 @@ unsafe fn read_3d_sum(api: &PdhApi, poll: &mut EnginePoll) -> u32 {
         std::ptr::null_mut(),
     );
     if buffer_size == 0 || item_count == 0 || item_count > 4096 {
-        return 0;
+        return None;
     }
     let mut buffer = vec![0u64; (buffer_size as usize + 7) / 8];
     if (api.get_array)(
@@ -175,11 +180,12 @@ unsafe fn read_3d_sum(api: &PdhApi, poll: &mut EnginePoll) -> u32 {
         buffer.as_mut_ptr().cast(),
     ) != 0
     {
-        return 0;
+        return None;
     }
 
     let item_size = std::mem::size_of::<PdhFmtCountervalueItem>();
     let mut total = 0.0f64;
+    let mut valid = false;
     for index in 0..item_count as usize {
         let offset = index * item_size;
         if offset + item_size > buffer_size as usize {
@@ -197,11 +203,13 @@ unsafe fn read_3d_sum(api: &PdhApi, poll: &mut EnginePoll) -> u32 {
         if let Some((adapter, node)) = graphics_instance(&name) {
             poll.graphics_nodes.insert(adapter, node);
         }
-        if item.value.status == 0 && item.value.double_value.is_finite() {
+        // PDH_CSTATUS_VALID_DATA and PDH_CSTATUS_NEW_DATA.
+        if matches!(item.value.status, 0 | 1) && item.value.double_value.is_finite() && item.value.double_value >= 0.0 {
+            valid = true;
             total += item.value.double_value;
         }
     }
-    total.clamp(0.0, 100.0).round() as u32
+    valid.then(|| total.clamp(0.0, 100.0).round() as u32)
 }
 
 // The PDH engine name identifies the 3D node, even on drivers that do not

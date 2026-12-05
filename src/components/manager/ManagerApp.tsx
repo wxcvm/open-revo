@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, AppWindow, ClipboardList, Cpu, Gauge, HardDrive, History, ListStart, Network, Shield, ShieldCheck, Wrench, Zap } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { HardwareOverview } from './HardwareOverview';
 import { ResourceOverview } from '../monitor/ResourceOverview';
 import { bytes, bps, percent } from '../monitor/ResourceChart';
 import type { Minute } from '../monitor/ResourceChart';
@@ -16,6 +18,7 @@ import { dateTime, manager, textError } from './api';
 import type { Action, AppInfo, Health, Peak, Preview, Receipt, RemovalResult, Scan, Session, ShellPage, Startup, UpdateInfo, WindowsEvent, WindowsInventory } from './api';
 
 const NAV = [
+  { id: 'hardware', title: '硬件面板', icon: Cpu },
   { id: 'health', title: '电脑体检', icon: ShieldCheck },
   { id: 'protection', title: '防护与更新', icon: Shield },
   { id: 'resources', title: '资源去向', icon: Gauge },
@@ -347,13 +350,22 @@ function SessionControls({ session }: { session: Query<Session> }) {
     <div className="resource-line">
       <h3>后台任务保活</h3>
     </div>
-    {session.data?.hardware === false && <p>标准权限管理模式：未加载驱动或固件控制；硬件入口在窗口顶部。</p>}
+    {session.data?.hardware === false && <p>标准权限管理模式：未加载驱动或固件控制；完整硬件调校入口在窗口顶部。</p>}
     {session.data?.hardware === true && <p>管理员硬件会话：仅手动启动，应用不登记或重建登录自启任务。</p>}
     <BackgroundAwakeControl />
   </section>;
 }
 export function ManagerApp() {
-  const [page, setPage] = useState<Page>('health');
+  const [page, setPage] = useState<Page>(() =>
+    new URLSearchParams(window.location.search).get('view') === 'hardware' ? 'hardware' : 'health');
+  useEffect(() => {
+    let stopped = false;
+    let off: (() => void) | undefined;
+    void listen<string>('openrevo-manager-page', ({ payload }) => {
+      if (!stopped && (payload === 'hardware' || payload === 'health')) setPage(payload);
+    }).then(unlisten => { if (stopped) unlisten(); else off = unlisten; }).catch(() => {});
+    return () => { stopped = true; off?.(); };
+  }, []);
   const [timelineFilter, setTimelineFilter] = useState('all');
   const [version, setVersion] = useState(0);
   const [healthGeneration, setHealthGeneration] = useState(0);
@@ -464,12 +476,12 @@ export function ManagerApp() {
 
   return <div className="manager-shell">
     <header className="manager-hero">
-      <div><small>OPENREVO · {__APP_VERSION__}</small><h1>管理中心</h1><p>系统体检、空间分析与可核对的维护</p></div>
+      <div><small>OPENREVO · {__APP_VERSION__}</small><h1>{page === 'hardware' ? '硬件面板' : '管理中心'}</h1><p>{page === 'hardware' ? '硬件读数与常用控制' : '系统体检、空间分析与可核对的维护'}</p></div>
       <section className="manager-hero-actions" aria-label="硬件面板入口">
         <button type="button" className="toggle-btn active-indigo"
           disabled={!session.data || openingHardware || (!session.data.hardware && (scanActive || !!preview || busy))}
           onClick={() => void openHardware()}><Cpu size={17} /> {openingHardware ? '等待 Windows 确认…' :
-            session.data?.hardware ? '返回硬件面板' : '打开硬件面板'}</button>
+            session.data?.hardware ? '返回完整硬件面板' : '打开完整硬件调校'}</button>
         {session.data?.hardware === false && <small>{scanActive || preview || busy ? '先完成或取消本次维护' :
           '风扇、充电、CPU／GPU · Windows 会请求管理员确认；切换结束本次保活'}</small>}
         {(hardwareError || session.error) && <small className="manager-error" role="alert">{hardwareError || session.error}</small>}
@@ -483,6 +495,7 @@ export function ManagerApp() {
       {error && <p className="manager-error" role="alert">{error}</p>}
       {notice && <p className="manager-notice" role="status">{notice}</p>}
       {last && page !== 'receipts' && <ReceiptView receipt={last} compact />}
+      {page === 'hardware' && <div className="manager-stack"><HardwareOverview /><SessionControls session={session} /><QuickControls /></div>}
       {page === 'health' && <><div className="manager-top-action"><button className="toggle-btn" disabled={health.loading}
         onClick={() => setHealthGeneration(n => n + 1)}>刷新体检</button></div>
         <div className="manager-stack">

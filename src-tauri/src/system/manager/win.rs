@@ -135,7 +135,7 @@ fn same_account(a: HANDLE, b: HANDLE) -> Outcome<()> {
     }
 }
 
-fn desktop_token() -> Outcome<Handle> {
+fn desktop_identity_token(duplicate: bool) -> Outcome<Handle> {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
@@ -144,10 +144,16 @@ fn desktop_token() -> Outcome<Handle> {
         }
         let process =
             Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(error)?);
-        let desktop = token_for_process(process.0, true)?;
+        let desktop = token_for_process(process.0, duplicate)?;
         same_account(desktop.0, token_for_process(GetCurrentProcess(), false)?.0)?;
-        // A task executing as an alternate administrator must not inspect or alter the actual desktop user's state.
-        let mut copy = HANDLE::default();
+        Ok(desktop)
+    }
+}
+fn desktop_token() -> Outcome<Handle> {
+    // Only an operation that actually impersonates needs TOKEN_DUPLICATE.
+    let desktop = desktop_identity_token(true)?;
+    let mut copy = HANDLE::default();
+    unsafe {
         DuplicateTokenEx(
             desktop.0,
             TOKEN_QUERY | TOKEN_IMPERSONATE,
@@ -157,16 +163,16 @@ fn desktop_token() -> Outcome<Handle> {
             &mut copy,
         )
         .map_err(error)?;
-        Ok(Handle(copy))
     }
+    Ok(Handle(copy))
 }
 
 pub(super) fn verify_account() -> Outcome<()> {
-    desktop_token().map(|_| ())
+    desktop_identity_token(false).map(|_| ())
 }
 
 pub(super) fn same_desktop_process(process: HANDLE) -> Outcome<()> {
-    same_account(token_for_process(process, false)?.0, desktop_token()?.0)
+    same_account(token_for_process(process, false)?.0, desktop_identity_token(false)?.0)
 }
 
 pub(super) fn current_elevated() -> Outcome<bool> {

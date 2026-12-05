@@ -135,6 +135,7 @@ fn run_hardware() {
             commands::sysinfo_cmd::get_system_stats,
             crate::system::manager::open_pc_manager,
             crate::system::manager::manager_session,
+            crate::system::manager::hardware_overview::manager_hardware_overview,
             crate::system::manager::manager_hardware_panel,
             crate::system::manager::manager_quick_controls,
             crate::system::manager::manager_set_quick_control,

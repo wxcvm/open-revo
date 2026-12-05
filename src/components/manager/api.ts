@@ -1,6 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 
 export type Volume = { root: string; total: number | null; free: number | null };
+export type HardwareSummary = {
+  cpu_name: string | null; cpu_percent: number | null; gpu_3d_percent: number | null;
+  memory: { total_mb: number; free_mb: number; percent_load: number } | null;
+  battery_percent: number | null; on_ac: boolean | null;
+};
 export type Health = {
   time_ms: number; memory: { visible: number; available: number; load: number } | null;
   antivirus: string; firewall: string; volumes: Volume[];
@@ -120,6 +125,7 @@ export type SmartStatus = {
 };
 
 export const manager = {
+  hardwareOverview: () => invoke<HardwareSummary>('manager_hardware_overview'),
   session: () => invoke<Session>('manager_session'),
   hardwarePanel: () => invoke<void>('manager_hardware_panel'),
   quickControls: () => invoke<ControlSnapshot>('manager_quick_controls'),

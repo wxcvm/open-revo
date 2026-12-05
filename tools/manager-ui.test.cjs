@@ -64,6 +64,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
           case 'set_background_awake': awake = args.enable; return awake;
           case 'get_screen_off_mode': return 'blank';
           case 'turn_off_screen': return;
+          case 'manager_hardware_overview': return { cpu_name: 'Fixture Processor', cpu_percent: 43, gpu_3d_percent: null,
+            memory: { total_mb: 32768, free_mb: 8192, percent_load: 75 }, battery_percent: 0, on_ac: false };
           case 'manager_health': return { time_ms: time, memory: { visible: 32 * 2 ** 30, available: 7 * 2 ** 30, load: 78 },
             antivirus: 'good', firewall: 'unavailable', volumes: [drive] };
           case 'manager_inventory':
@@ -143,7 +145,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await p.waitForFunction(() => window.calls.filter(([name]) => name === 'manager_health').length === 2);
     assert.deepEqual(new Set(await p.evaluate(() => window.calls.map(([name]) => name))),
       new Set(['manager_session', 'manager_health']));
-    assert.equal(await p.getByRole('button', { name: '打开硬件面板' }).count(), 0);
+    assert.equal(await p.getByRole('button', { name: '打开完整硬件调校' }).count(), 0);
+    await p.goto('http://127.0.0.1:1442/manager.html?view=hardware');
+    await p.getByRole('heading', { name: '硬件面板', exact: true }).waitFor();
+    const overview = p.getByRole('region', { name: '硬件状态总览' });
+    await overview.getByText('Fixture Processor').waitFor();
+    await overview.getByText('43%', { exact: true }).waitFor();
+    await overview.getByText('未取得', { exact: true }).waitFor();
+    await overview.getByText('0%', { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.calls.some(([name]) => name === 'manager_hardware_panel')), false);
+    await p.getByRole('button', { name: '电脑体检', exact: true }).click();
+    await p.getByRole('heading', { name: '管理中心', exact: true }).waitFor();
     await p.goto('http://127.0.0.1:1442/manager.html');
     await p.getByText('Fixture Update').waitFor();
     assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'manager_scan')), false);
@@ -151,7 +163,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const tab = name => b(name, p.getByRole('navigation', { name: '管理中心导航' })).click();
     await p.getByText(/标准权限管理模式/).waitFor();
     assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'manager_set_quick_control' || c === 'manager_hardware_panel')), false);
-    await b('打开硬件面板').click();
+    await b('打开完整硬件调校').click();
     await p.getByText('已取消 Windows 管理员确认，管理中心保持打开。').waitFor();
     assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_hardware_panel').length), 1);
     const controls = p.getByRole('region', { name: '本机快捷控制' });
@@ -194,7 +206,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_apply').length), 0);
     await tab('存储与清理');
     await b('选择目录并扫描').click();
-    assert.equal(await b('打开硬件面板').isDisabled(), true);
+    assert.equal(await b('打开完整硬件调校').isDisabled(), true);
     await b('取消扫描').click();
     await p.getByText(/已取消；以下不作为完整统计/).waitFor();
     await b('扫描选中卷').click();

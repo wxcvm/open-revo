@@ -4,6 +4,7 @@ pub(crate) mod activation;
 pub(crate) mod handoff;
 mod desktop_apps;
 mod inventory;
+pub(crate) mod hardware_overview;
 mod maintenance;
 mod popups;
 mod quick_controls;
@@ -44,7 +45,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const LABEL: &str = "pc-manager";
 const TOOLBAR: &str = "pc-manager-toolbar";
@@ -75,13 +76,34 @@ fn is_manager_origin(url: &tauri::Url) -> bool {
     local && url.path() == "/manager.html"
 }
 fn is_manager_page(url: &tauri::Url) -> bool {
-    is_manager_origin(url) && url.query().is_none()
+    is_manager_origin(url) && matches!(url.query(), None | Some("view=hardware"))
 }
 fn is_recovery_page(url: &tauri::Url) -> bool {
     is_manager_origin(url) && url.query() == Some("recovery=1")
 }
 fn is_toolbar_page(url: &tauri::Url) -> bool {
     is_manager_origin(url) && url.query() == Some("toolbar=1")
+}
+fn visible_native_owner(raw: usize) -> bool {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsIconic, IsWindowVisible},
+    };
+    let hwnd = HWND(raw as _);
+    let mut owner = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0
+            && owner == std::process::id()
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+    }
+}
+fn checked_owner(w: &WebviewWindow, visible: bool) -> Result<usize, String> {
+    let owner = w.hwnd().map_err(win::error)?.0 as usize;
+    if visible && !visible_native_owner(owner) {
+        return Err("管理中心窗口已隐藏或最小化，请先恢复窗口。".into());
+    }
+    Ok(owner)
 }
 pub(crate) fn authorize(w: &WebviewWindow, visible: bool) -> Result<usize, String> {
     let recovery = w.state::<super::desktop_session::Session>().recovery.is_some();
@@ -91,21 +113,16 @@ pub(crate) fn authorize(w: &WebviewWindow, visible: bool) -> Result<usize, Strin
     if w.label() != LABEL || !valid {
         return Err("此功能仅在独立的 OpenRevo 管理中心开放".into());
     }
-    if visible && (!w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true)) {
-        return Err("先打开管理中心窗口".into());
-    }
-    Ok(w.hwnd().map_err(win::error)?.0 as usize)
+    checked_owner(w, visible)
 }
 pub(crate) fn authorize_tools(w: &WebviewWindow) -> Result<usize, String> {
     if w.label() != TOOLBAR {
         return authorize(w, true);
     }
-    if !w.url().ok().is_some_and(|url| is_toolbar_page(&url))
-        || !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true)
-    {
+    if !w.url().ok().is_some_and(|url| is_toolbar_page(&url)) {
         return Err("请从可见的 OpenRevo 桌面工具栏操作。".into());
     }
-    Ok(w.hwnd().map_err(win::error)?.0 as usize)
+    checked_owner(w, true)
 }
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> win::Outcome<T> + Send + 'static,
@@ -213,7 +230,17 @@ fn standard_webview_directory(app: &tauri::AppHandle, recovery: bool) -> Result<
     Ok(data)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landing {
+    Hardware,
+    Management,
+}
+
 pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
+    show_at(app, Landing::Management).await
+}
+
+pub(crate) async fn show_at(app: &tauri::AppHandle, landing: Landing) -> Result<(), String> {
     static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _guard = OPEN_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
@@ -222,6 +249,10 @@ pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window(LABEL) {
         w.unminimize().map_err(win::error)?;
         w.show().map_err(win::error)?;
+        if app.state::<super::desktop_session::Session>().recovery.is_none() {
+            let route = if landing == Landing::Hardware { "hardware" } else { "health" };
+            w.emit("openrevo-manager-page", route).map_err(win::error)?;
+        }
         return w.set_focus().map_err(win::error);
     }
     // No opener, no extension runtime, and an isolated WebView2 profile. The extension IPC
@@ -231,7 +262,8 @@ pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
     let (url, title, navigation): (&str, &str, fn(&tauri::Url) -> bool) = if recovery {
         ("manager.html?recovery=1", "OpenRevo 恢复中心", is_recovery_page)
     } else {
-        ("manager.html", "OpenRevo 管理中心", is_manager_page)
+        let page = if landing == Landing::Hardware { "manager.html?view=hardware" } else { "manager.html" };
+        (page, "OpenRevo 管理中心", is_manager_page)
     };
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
         .title(title)

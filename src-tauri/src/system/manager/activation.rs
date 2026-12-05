@@ -1,7 +1,7 @@
 //! Ordinary startup may restore an existing window, but never requests UAC.
 //! The hardware activation event can only ask this process to show its main window:
 //! it accepts no arguments, paths, commands, or hardware writes.
-use super::win;
+use super::{win, Landing};
 use crate::system::window::{request_main_window, MainWindowMode};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -58,10 +58,9 @@ where
     }
 }
 
-fn event_name(identifier: &str, pid: u32, created: u64) -> Vec<u16> {
-    win::wide(format!(
-        r"Local\{identifier}.ShowWindow.v2.{pid}.{created}"
-    ))
+fn event_name(identifier: &str, pid: u32, created: u64, landing: Landing) -> Vec<u16> {
+    let event = if landing == Landing::Management { "ShowManagement" } else { "ShowWindow" };
+    win::wide(format!(r"Local\{identifier}.{event}.v2.{pid}.{created}"))
 }
 
 fn rollback_image(image: &Path, current: &Path) -> bool {
@@ -178,11 +177,11 @@ fn panel(pid: u32, title: &'static str) -> HWND {
     query.window
 }
 
-fn wake_existing(identifier: &str, instance: &Instance, title: &'static str) -> bool {
+fn wake_existing(identifier: &str, instance: &Instance, title: &'static str, landing: Landing) -> bool {
     if !responsive(instance.window) {
         return false;
     }
-    let name = event_name(identifier, instance.pid, instance.created);
+    let name = event_name(identifier, instance.pid, instance.created, landing);
     unsafe {
         let _ = AllowSetForegroundWindow(instance.pid);
         let signal_sent = instance.same_path
@@ -234,17 +233,17 @@ pub(crate) enum Startup {
     Recovery(String),
 }
 
-pub(crate) fn startup(identifier: &str, background: bool, reuse_hardware: bool) -> Startup {
+pub(crate) fn startup(identifier: &str, background: bool, reuse_hardware: bool, landing: Landing) -> Startup {
     let instance = match existing(identifier) {
         Ok(None) => return Startup::Standard,
         _ if background => return Startup::Handled,
         Ok(Some(instance)) => instance,
         Err(error) => return Startup::Recovery(error),
     };
-    if !instance.elevated && wake_existing(identifier, &instance, "OpenRevo 管理中心") {
+    if !instance.elevated && wake_existing(identifier, &instance, "OpenRevo 管理中心", landing) {
         return Startup::Handled;
     }
-    if instance.elevated && reuse_hardware && wake_existing(identifier, &instance, "OpenRevo") {
+    if instance.elevated && reuse_hardware && wake_existing(identifier, &instance, "OpenRevo", Landing::Hardware) {
         return Startup::Handled;
     }
     Startup::Recovery(if instance.elevated && !reuse_hardware {
@@ -259,7 +258,7 @@ pub(crate) fn startup(identifier: &str, background: bool, reuse_hardware: bool) 
 pub(super) fn hardware_already_running(identifier: &str) -> win::Outcome<bool> {
     match existing(identifier)? {
         Some(instance) if instance.elevated => {
-            if wake_existing(identifier, &instance, "OpenRevo") {
+            if wake_existing(identifier, &instance, "OpenRevo", Landing::Hardware) {
                 Ok(true)
             } else {
                 Err(format!("硬件窗口未响应（PID {}）。退出该会话后再打开硬件面板。", instance.pid))
@@ -273,7 +272,7 @@ pub(crate) fn show_recovery_if_running(identifier: &str) -> bool {
     match existing(identifier) {
         Ok(None) => false,
         Ok(Some(instance)) if !instance.elevated => {
-            let _ = wake_existing(identifier, &instance, "OpenRevo 恢复中心");
+            let _ = wake_existing(identifier, &instance, "OpenRevo 恢复中心", Landing::Hardware);
             true
         }
         _ => true,
@@ -282,14 +281,11 @@ pub(crate) fn show_recovery_if_running(identifier: &str) -> bool {
 
 pub(crate) fn listen(app: &AppHandle, hardware: bool) -> win::Outcome<()> {
     let pid = std::process::id();
-    let name = event_name(
-        &app.config().identifier,
-        pid,
-        win::creation(unsafe { GetCurrentProcess() })?,
-    );
-    // The event belongs to the ordinary desktop user, not an elevated command
-    // channel. The sole effect of a signal is restoring this app's main window.
-    let create_event = || unsafe {
+    let identifier = &app.config().identifier;
+    let created = win::creation(unsafe { GetCurrentProcess() })?;
+    // Neither event carries parameters or permits hardware writes.
+    let create_event = |landing| unsafe {
+        let name = event_name(identifier, pid, created, landing);
         SetLastError(ERROR_SUCCESS);
         let handle = CreateEventW(None, false, false, PCWSTR(name.as_ptr())).map_err(win::error)?;
         let exists = GetLastError() == ERROR_ALREADY_EXISTS;
@@ -299,7 +295,12 @@ pub(crate) fn listen(app: &AppHandle, hardware: bool) -> win::Outcome<()> {
         }
         Ok(handle)
     };
-    let event = if hardware { win::as_user(create_event)? } else { create_event()? };
+    let event = if hardware {
+        win::as_user(|| create_event(Landing::Hardware))?
+    } else {
+        create_event(Landing::Hardware)?
+    };
+    let management = if hardware { None } else { Some(create_event(Landing::Management)?) };
     let stop = unsafe {
         let handle = CreateEventW(None, false, false, PCWSTR::null()).map_err(win::error)?;
         Arc::new(OwnedHandle::from_raw_handle(handle.0))
@@ -309,17 +310,19 @@ pub(crate) fn listen(app: &AppHandle, hardware: bool) -> win::Outcome<()> {
     std::thread::Builder::new()
         .name("openrevo-window-activation".into())
         .spawn(move || {
-            let handles = [
-                HANDLE(waiter.as_raw_handle()),
-                HANDLE(event.as_raw_handle()),
-            ];
-            while unsafe { WaitForMultipleObjects(&handles, false, INFINITE) }.0
-                == WAIT_OBJECT_0.0 + 1
-            {
-                if hardware {
-                    request_main_window(&window, MainWindowMode::Preferred);
-                } else {
-                    crate::system::desktop_session::request_manager(&window);
+            let mut handles = vec![HANDLE(waiter.as_raw_handle()), HANDLE(event.as_raw_handle())];
+            if let Some(ref management) = management {
+                handles.push(HANDLE(management.as_raw_handle()));
+            }
+            loop {
+                match unsafe { WaitForMultipleObjects(&handles, false, INFINITE) }.0 {
+                    result if result == WAIT_OBJECT_0.0 + 1 && hardware =>
+                        request_main_window(&window, MainWindowMode::Preferred),
+                    result if result == WAIT_OBJECT_0.0 + 1 =>
+                        crate::system::desktop_session::request_manager(&window),
+                    result if result == WAIT_OBJECT_0.0 + 2 && !hardware =>
+                        crate::system::desktop_session::request_management(&window),
+                    _ => break,
                 }
             }
         })

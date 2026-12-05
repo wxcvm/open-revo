@@ -64,10 +64,26 @@ pub(crate) struct Session {
     pub recovery: Option<String>,
 }
 
+fn landing(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> super::manager::Landing {
+    if args.into_iter().any(|arg| arg.as_ref().eq_ignore_ascii_case("--management")) {
+        super::manager::Landing::Management
+    } else {
+        super::manager::Landing::Hardware
+    }
+}
+
 pub(crate) fn request_manager(app: &AppHandle) {
+    request_page(app, super::manager::Landing::Hardware);
+}
+
+pub(crate) fn request_management(app: &AppHandle) {
+    request_page(app, super::manager::Landing::Management);
+}
+
+fn request_page(app: &AppHandle, landing: super::manager::Landing) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = super::manager::show(&app).await {
+        if let Err(error) = super::manager::show_at(&app, landing).await {
             crate::log_warn!("MANAGER", "Could not open management center: {error}");
             let diagnostic = format!("OpenRevo 未能打开管理窗口。\r\n{error}");
             let app = app.clone();
@@ -92,11 +108,12 @@ pub(crate) fn request_manager(app: &AppHandle) {
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<super::tray::TrayKeeper> {
+    let hardware = MenuItem::with_id(app, "manager-hardware", "打开硬件面板", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "manager-open", "打开管理中心", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "manager-exit", "退出 OpenRevo", true, None::<&str>)?;
     let (awake, timed) = super::tray::build_background_awake_items(app)?;
     let screen = super::tray::build_screen_off_item(app)?;
-    let menu = Menu::with_items(app, &[&open, &awake, &timed, &screen, &exit])?;
+    let menu = Menu::with_items(app, &[&hardware, &open, &awake, &timed, &screen, &exit])?;
     let mut builder = TrayIconBuilder::with_id("openrevo-management")
         .tooltip("OpenRevo · 标准权限管理中心")
         .menu(&menu)
@@ -105,7 +122,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<super::tray::TrayKeeper> {
             let id = event.id().as_ref();
             if !super::tray::handle_background_awake_event(app, id) {
                 match id {
-                    "manager-open" => request_manager(app),
+                    "manager-hardware" => request_manager(app),
+                    "manager-open" => request_management(app),
                     "manager-exit" => app.exit(0),
                     _ => {}
                 }
@@ -135,8 +153,9 @@ pub(crate) fn run(background: bool) {
 
     crate::system::logger::install_panic_hook();
     let context = tauri::generate_context!();
+    let page = landing(std::env::args_os().skip(1));
     let reuse_hardware = manager::activation::wants_hardware(std::env::args_os().skip(1));
-    match manager::activation::startup(&context.config().identifier, background, reuse_hardware) {
+    match manager::activation::startup(&context.config().identifier, background, reuse_hardware, page) {
         manager::activation::Startup::Handled => return,
         manager::activation::Startup::Recovery(reason) => return recovery(context, reason),
         manager::activation::Startup::Standard => {}
@@ -149,11 +168,12 @@ pub(crate) fn run(background: bool) {
                 .skip(1)
                 .any(|arg| is_background_arg(arg.as_ref()))
             {
-                request_manager(app);
+                request_page(app, landing(args.iter().skip(1)));
             }
         }))
         .invoke_handler(tauri::generate_handler![
             manager::manager_session,
+            manager::hardware_overview::manager_hardware_overview,
             manager::manager_hardware_panel,
             manager::manager_quick_controls,
             manager::manager_set_quick_control,
@@ -227,7 +247,7 @@ pub(crate) fn run(background: bool) {
     };
     app.run(move |app, event| match event {
         RunEvent::Ready if !background || app.try_state::<TrayKeeper>().is_none() => {
-            request_manager(app);
+            request_page(app, page);
         }
         RunEvent::ExitRequested {
             code: None, api, ..
