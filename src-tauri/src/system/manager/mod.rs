@@ -197,22 +197,31 @@ pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
     }
     // No opener, no extension runtime, and an isolated WebView2 profile. The extension IPC
     // bridge can open this window, but it cannot read it or issue its management commands.
-    let recovery = app.state::<super::desktop_session::Session>().recovery.is_some();
+    let session = app.state::<super::desktop_session::Session>();
+    let recovery = session.recovery.is_some();
     let (url, title, navigation): (&str, &str, fn(&tauri::Url) -> bool) = if recovery {
         ("manager.html?recovery=1", "OpenRevo 恢复中心", is_recovery_page)
     } else {
         ("manager.html", "OpenRevo 管理中心", is_manager_page)
     };
-    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(1140.0, 802.0)
         .min_inner_size(728.0, 550.0)
         .center()
         .incognito(true)
         .devtools(false)
-        .on_navigation(navigation)
-        .build()
-        .map_err(win::error)?;
+        .on_navigation(navigation);
+    if !session.hardware {
+        // Do not reuse the legacy WebView2 environment created by a high
+        // integrity hardware process, even if the config identifier is the same.
+        let data = app.path().app_local_data_dir().map_err(win::error)?
+            .join("standard-manager-webview-v1");
+        std::fs::create_dir_all(&data)
+            .map_err(|error| format!("创建管理中心 WebView2 数据目录 {} 失败：{error}", data.display()))?;
+        builder = builder.data_directory(data);
+    }
+    let w = builder.build().map_err(|error| format!("{title}窗口创建失败：{error} ({error:?})"))?;
     if recovery {
         return Ok(());
     }

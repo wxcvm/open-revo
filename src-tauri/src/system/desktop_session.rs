@@ -69,6 +69,24 @@ pub(crate) fn request_manager(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = super::manager::show(&app).await {
             crate::log_warn!("MANAGER", "Could not open management center: {error}");
+            let diagnostic = format!("OpenRevo 未能打开管理窗口。\r\n{error}");
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                use windows::{
+                    core::{w, PCWSTR},
+                    Win32::{
+                        Foundation::HWND,
+                        UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+                    },
+                };
+                let text: Vec<_> = diagnostic.encode_utf16().chain([0]).collect();
+                unsafe {
+                    MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("OpenRevo"), MB_OK | MB_ICONERROR);
+                }
+                if app.state::<Session>().recovery.is_some() {
+                    app.exit(1);
+                }
+            });
         }
     });
 }
