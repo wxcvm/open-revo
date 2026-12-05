@@ -1,7 +1,7 @@
-//! The default foreground launch reuses existing hardware or requests Windows UAC.
+//! Ordinary startup may restore an existing window, but never requests UAC.
 //! The hardware activation event can only ask this process to show its main window:
 //! it accepts no arguments, paths, commands, or hardware writes.
-use super::{handoff, win};
+use super::win;
 use crate::system::window::{request_main_window, MainWindowMode};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -15,17 +15,17 @@ use windows::{
     Win32::{
         Foundation::{
             GetLastError, SetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND,
-            LPARAM, WAIT_OBJECT_0,
+            LPARAM, WAIT_OBJECT_0, WPARAM,
         },
         System::Threading::{
-            CreateEventW, CreateMutexW, GetCurrentProcess, OpenEventW, OpenProcess, SetEvent,
+            CreateEventW, GetCurrentProcess, OpenEventW, OpenProcess, SetEvent,
             WaitForMultipleObjects, EVENT_MODIFY_STATE, INFINITE,
             PROCESS_QUERY_LIMITED_INFORMATION,
         },
         UI::WindowsAndMessaging::{
             AllowSetForegroundWindow, EnumWindows, FindWindowW, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, MessageBoxW, SetForegroundWindow,
-            ShowWindowAsync, MB_ICONINFORMATION, MB_OK, SW_RESTORE,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SendMessageTimeoutW,
+            SetForegroundWindow, ShowWindowAsync, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_RESTORE, WM_NULL,
         },
     },
 };
@@ -33,6 +33,7 @@ use windows::{
 struct Listener(Arc<OwnedHandle>);
 struct Instance {
     pid: u32,
+    window: HWND,
     created: u64,
     elevated: bool,
     same_path: bool,
@@ -45,8 +46,7 @@ where
     I: Iterator,
     I::Item: AsRef<std::ffi::OsStr>,
 {
-    // Default double-click or an explicit foreground request. Never auto-elevate
-    // background launches, the handoff child, or other CLI operations.
+    // Legacy foreground flags only affect which *already running* window is restored.
     match args.next() {
         None => true,
         Some(arg) => {
@@ -60,7 +60,7 @@ where
 
 fn event_name(identifier: &str, pid: u32, created: u64) -> Vec<u16> {
     win::wide(format!(
-        r"Local\{identifier}.HardwareView.v1.{pid}.{created}"
+        r"Local\{identifier}.ShowWindow.v2.{pid}.{created}"
     ))
 }
 
@@ -142,6 +142,7 @@ fn existing(identifier: &str) -> win::Outcome<Option<Instance>> {
         }
         Ok(Some(Instance {
             pid,
+            window,
             created: win::creation(process)?,
             elevated,
             same_path,
@@ -150,138 +151,136 @@ fn existing(identifier: &str) -> win::Outcome<Option<Instance>> {
     }
 }
 
-fn wake_existing(identifier: &str, instance: &Instance) -> bool {
+// A successful event signal is not proof that the receiving UI is responding.
+fn responsive(window: HWND) -> bool {
+    unsafe {
+        SendMessageTimeoutW(
+            window, WM_NULL, WPARAM(0), LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, None,
+        ).0 != 0
+    }
+}
+
+struct PanelQuery {
+    pid: u32,
+    window: HWND,
+    title: &'static str,
+}
+
+fn panel(pid: u32, title: &'static str) -> HWND {
+    let mut query = PanelQuery { pid, window: HWND::default(), title };
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_legacy_panel),
+            LPARAM((&mut query as *mut PanelQuery) as isize),
+        );
+    }
+    query.window
+}
+
+fn wake_existing(identifier: &str, instance: &Instance, title: &'static str) -> bool {
+    if !responsive(instance.window) {
+        return false;
+    }
     let name = event_name(identifier, instance.pid, instance.created);
     unsafe {
         let _ = AllowSetForegroundWindow(instance.pid);
-        if instance.same_path {
-            for _ in 0..4 {
-                if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
+        let signal_sent = instance.same_path
+            && OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr()))
+                .map(|event| {
                     let _event = OwnedHandle::from_raw_handle(event.0);
-                    return SetEvent(event).is_ok();
-                }
-                // The singleton window is created just before the hardware setup.
-                std::thread::sleep(Duration::from_millis(90));
+                    SetEvent(event).is_ok()
+                })
+                .unwrap_or(false);
+        if !signal_sent {
+            // Compatibility with the already-running older build. This only
+            // restores a window of the verified process, without privileged IPC.
+            let window = panel(instance.pid, title);
+            if window.is_invalid() || !responsive(window) {
+                return false;
             }
+            let _ = ShowWindowAsync(window, SW_RESTORE);
+            let _ = SetForegroundWindow(window);
         }
-        // Compatibility with the already-running older build. Only bring its
-        // verified hardware window forward; do not send privileged IPC.
-        let mut query = (instance.pid, HWND::default());
-        let _ = EnumWindows(
-            Some(find_legacy_panel),
-            LPARAM((&mut query as *mut (u32, HWND)) as isize),
-        );
-        let window = query.1;
-        if window.is_invalid() {
-            return false;
-        }
-        if !ShowWindowAsync(window, SW_RESTORE).as_bool() && !IsWindowVisible(window).as_bool() {
-            return false;
-        }
-        let _ = SetForegroundWindow(window);
-        for _ in 0..6 {
-            if IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
-                return true;
+        for _ in 0..20 {
+            let window = panel(instance.pid, title);
+            if !window.is_invalid() && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
+                return responsive(window);
             }
-            std::thread::sleep(Duration::from_millis(65));
+            std::thread::sleep(Duration::from_millis(80));
         }
         false
     }
 }
 
 unsafe extern "system" fn find_legacy_panel(hwnd: HWND, data: LPARAM) -> BOOL {
-    let query = &mut *(data.0 as *mut (u32, HWND));
+    let query = &mut *(data.0 as *mut PanelQuery);
     let mut pid = 0;
-    if GetWindowThreadProcessId(hwnd, Some(&mut pid)) != 0 && pid == query.0 {
+    if GetWindowThreadProcessId(hwnd, Some(&mut pid)) != 0 && pid == query.pid {
         let mut title = [0u16; 64];
         let len = GetWindowTextW(hwnd, &mut title);
-        if len > 0 && String::from_utf16_lossy(&title[..len as usize]) == "OpenRevo" {
-            query.1 = hwnd;
+        if len > 0 && String::from_utf16_lossy(&title[..len as usize]) == query.title {
+            query.window = hwnd;
             return BOOL(0);
         }
     }
     BOOL(1)
 }
 
-fn notify(text: &str) {
-    let body = win::wide(text);
-    let title = win::wide("OpenRevo");
-    unsafe {
-        MessageBoxW(
-            HWND::default(),
-            PCWSTR(body.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_OK | MB_ICONINFORMATION,
-        );
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Startup {
+    Standard,
+    Handled,
+    Recovery(String),
 }
 
-fn reuse(identifier: &str, hardware: bool) -> Option<bool> {
-    match existing(identifier) {
-        Ok(None) => None,
-        Ok(Some(instance)) if !instance.elevated => Some(false),
-        Ok(Some(instance)) => {
-            if hardware {
-                if !wake_existing(identifier, &instance) {
-                    notify(
-                        "硬件会话已经运行。本次未再次请求管理员权限；从其托盘图标打开硬件面板。",
-                    );
-                }
-            } else {
-                notify("硬件会话仍在运行。使用独立的标准权限管理中心前，先从 OpenRevo 托盘退出硬件会话。");
-            }
-            Some(true)
-        }
-        Err(error) => {
-            notify(&error);
-            Some(true)
-        }
-    }
-}
-
-/// Returns true when the foreground startup was handled without starting a
-/// second manager. The remaining path uses the normal standard-user builder.
-pub(crate) fn startup(identifier: &str, background: bool, hardware: bool) -> bool {
-    if background {
-        return false;
-    }
-    if let Some(handled) = reuse(identifier, hardware) {
-        return handled;
-    }
-    if !hardware {
-        return false;
-    }
-    // Coalesce simultaneous double-clicks while the system consent dialog is
-    // up. This handle reserves only a launch attempt, not admin privileges.
-    let name = win::wide(format!(r"Local\{identifier}.HardwareLaunch.v1"));
-    let Ok((guard, already)) = (|| unsafe {
-        SetLastError(ERROR_SUCCESS);
-        let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr()))?;
-        let already = GetLastError() == ERROR_ALREADY_EXISTS;
-        Ok::<_, windows::core::Error>((OwnedHandle::from_raw_handle(handle.0), already))
-    })() else {
-        return false;
+pub(crate) fn startup(identifier: &str, background: bool, reuse_hardware: bool) -> Startup {
+    let instance = match existing(identifier) {
+        Ok(None) => return Startup::Standard,
+        _ if background => return Startup::Handled,
+        Ok(Some(instance)) => instance,
+        Err(error) => return Startup::Recovery(error),
     };
-    if already {
-        return true;
+    if !instance.elevated && wake_existing(identifier, &instance, "OpenRevo 管理中心") {
+        return Startup::Handled;
     }
-    let _guard = guard;
-    if let Some(handled) = reuse(identifier, hardware) {
-        return handled;
+    if instance.elevated && reuse_hardware && wake_existing(identifier, &instance, "OpenRevo") {
+        return Startup::Handled;
     }
-    match handoff::launch(0) {
-        Ok(()) => true,
-        Err(error) => {
-            crate::log_warn!(
-                "STARTUP",
-                "Hardware request not accepted, opening standard manager: {error}"
-            );
-            false
+    Startup::Recovery(if instance.elevated && !reuse_hardware {
+        format!("已有管理员硬件会话（PID {}）。退出该会话后可进入完整的标准权限管理中心。", instance.pid)
+    } else {
+        format!("现有 OpenRevo 会话（PID {}）未能打开窗口。", instance.pid)
+    })
+}
+
+// Used only by the visible manager button. Never prompt for a second elevated
+// session when the existing owner cannot be safely reused.
+pub(super) fn hardware_already_running(identifier: &str) -> win::Outcome<bool> {
+    match existing(identifier)? {
+        Some(instance) if instance.elevated => {
+            if wake_existing(identifier, &instance, "OpenRevo") {
+                Ok(true)
+            } else {
+                Err(format!("硬件窗口未响应（PID {}）。退出该会话后再打开硬件面板。", instance.pid))
+            }
         }
+        _ => Ok(false),
     }
 }
 
-pub(crate) fn listen(app: &AppHandle) -> win::Outcome<()> {
+pub(crate) fn show_recovery_if_running(identifier: &str) -> bool {
+    match existing(identifier) {
+        Ok(None) => false,
+        Ok(Some(instance)) if !instance.elevated => {
+            let _ = wake_existing(identifier, &instance, "OpenRevo 恢复中心");
+            true
+        }
+        _ => true,
+    }
+}
+
+pub(crate) fn listen(app: &AppHandle, hardware: bool) -> win::Outcome<()> {
     let pid = std::process::id();
     let name = event_name(
         &app.config().identifier,
@@ -290,7 +289,7 @@ pub(crate) fn listen(app: &AppHandle) -> win::Outcome<()> {
     );
     // The event belongs to the ordinary desktop user, not an elevated command
     // channel. The sole effect of a signal is restoring this app's main window.
-    let event = win::as_user(|| unsafe {
+    let create_event = || unsafe {
         SetLastError(ERROR_SUCCESS);
         let handle = CreateEventW(None, false, false, PCWSTR(name.as_ptr())).map_err(win::error)?;
         let exists = GetLastError() == ERROR_ALREADY_EXISTS;
@@ -299,7 +298,8 @@ pub(crate) fn listen(app: &AppHandle) -> win::Outcome<()> {
             return Err("窗口唤回事件已经存在，未接管。".into());
         }
         Ok(handle)
-    })?;
+    };
+    let event = if hardware { win::as_user(create_event)? } else { create_event()? };
     let stop = unsafe {
         let handle = CreateEventW(None, false, false, PCWSTR::null()).map_err(win::error)?;
         Arc::new(OwnedHandle::from_raw_handle(handle.0))
@@ -307,7 +307,7 @@ pub(crate) fn listen(app: &AppHandle) -> win::Outcome<()> {
     let waiter = stop.clone();
     let window = app.clone();
     std::thread::Builder::new()
-        .name("openrevo-hardware-view".into())
+        .name("openrevo-window-activation".into())
         .spawn(move || {
             let handles = [
                 HANDLE(waiter.as_raw_handle()),
@@ -316,7 +316,11 @@ pub(crate) fn listen(app: &AppHandle) -> win::Outcome<()> {
             while unsafe { WaitForMultipleObjects(&handles, false, INFINITE) }.0
                 == WAIT_OBJECT_0.0 + 1
             {
-                request_main_window(&window, MainWindowMode::Preferred);
+                if hardware {
+                    request_main_window(&window, MainWindowMode::Preferred);
+                } else {
+                    crate::system::desktop_session::request_manager(&window);
+                }
             }
         })
         .map_err(win::error)?;
@@ -336,7 +340,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn only_default_or_explicit_foreground_requests_elevation() {
+    fn only_default_or_explicit_foreground_can_restore_existing_hardware() {
         assert!(wants_hardware(std::iter::empty::<&str>()));
         assert!(wants_hardware(["--hardware"].into_iter()));
         assert!(wants_hardware(["--visible"].into_iter()));
@@ -348,6 +352,34 @@ mod tests {
         ] {
             assert!(!wants_hardware(args.into_iter()));
         }
+    }
+
+    #[test]
+    fn hung_window_probe_has_a_deadline() {
+        use windows::{
+            core::{w, PCWSTR},
+            Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+            },
+        };
+        let (ready, window) = std::sync::mpsc::sync_channel(0);
+        let (stop, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(), w!("STATIC"), PCWSTR::null(), WS_POPUP,
+                0, 0, 1, 1, None, None, None, None,
+            ).unwrap();
+            ready.send(hwnd.0 as usize).unwrap();
+            // Intentionally do not pump this thread's messages.
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+            let _ = DestroyWindow(hwnd);
+        });
+        let hwnd = window.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        let start = std::time::Instant::now();
+        assert!(!super::responsive(windows::Win32::Foundation::HWND(hwnd as _)));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        let _ = stop.send(());
+        worker.join().unwrap();
     }
 
     #[test]

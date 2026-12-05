@@ -48,7 +48,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
         window.calls.push([cmd, args]);
         switch (cmd) {
-          case 'manager_session': return { hardware: false };
+          case 'manager_session': return { hardware: false,
+            recovery: location.search === '?recovery=1' ? '现有 OpenRevo 会话（PID 1234）未能打开窗口。' : null };
           case 'manager_hardware_panel': throw '已取消 Windows 管理员确认，管理中心保持打开。';
           case 'manager_quick_controls': return quick();
           case 'manager_set_quick_control': {
@@ -134,6 +135,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         }
       }};
     });
+    await p.goto('http://127.0.0.1:1442/manager.html?recovery=1');
+    await p.getByRole('heading', { name: '恢复中心' }).waitFor();
+    await p.getByText('现有 OpenRevo 会话（PID 1234）未能打开窗口。', { exact: true }).waitFor();
+    await p.getByText('内存使用率 78% · 可用 7.0 GiB / 32.0 GiB').waitFor();
+    await p.getByRole('button', { name: '刷新读数' }).click();
+    await p.waitForFunction(() => window.calls.filter(([name]) => name === 'manager_health').length === 2);
+    assert.deepEqual(new Set(await p.evaluate(() => window.calls.map(([name]) => name))),
+      new Set(['manager_session', 'manager_health']));
+    assert.equal(await p.getByRole('button', { name: '打开硬件面板' }).count(), 0);
     await p.goto('http://127.0.0.1:1442/manager.html');
     await p.getByText('Fixture Update').waitFor();
     assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'manager_scan')), false);

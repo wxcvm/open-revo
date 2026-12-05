@@ -369,16 +369,12 @@ fn restart_for_missing_window(app: &AppHandle, reason: &str) {
 /// A tray icon can outlive its main WebView. User-facing entry points must be able
 /// to rebuild the missing window, not silently treat a running process as a UI.
 pub fn request_main_window(app: &AppHandle, mode: MainWindowMode) {
-    if let Some(window) = ensure_window_alive(app) {
-        restore_main(&window, mode);
-        return;
-    }
     if REBUILDING_MAIN.swap(true, Ordering::AcqRel) {
         return;
     }
     let app = app.clone();
-    // Window creation is blocking on Windows; leave the tray/event-loop callback
-    // before calling the builder so WebView2 can complete on the UI thread.
+    // Both creation and restore query the WebView/native window. Keep these
+    // operations out of synchronous tray and singleton event-loop callbacks.
     tauri::async_runtime::spawn_blocking(move || {
         struct RebuildGuard;
         impl Drop for RebuildGuard {

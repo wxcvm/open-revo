@@ -49,7 +49,7 @@ export type VolumeSample = {
 export type VolumeOverview = {
   current: VolumeSample; previous: VolumeSample | null; save_available: boolean; saved: boolean; notice: string | null;
 };
-export type Session = { hardware: boolean };
+export type Session = { hardware: boolean; recovery?: string | null };
 export type PowerMode = 'efficiency' | 'balanced' | 'performance';
 export type Playback = { device: string; volume: number; muted: boolean };
 type ControlReading<T> = { value: T | null; problem: string | null };

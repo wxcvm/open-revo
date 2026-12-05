@@ -58,9 +58,10 @@ pub(crate) fn entry() -> (Mode, bool) {
     (decide(elevated().ok(), background), background)
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub(crate) struct Session {
     pub hardware: bool,
+    pub recovery: Option<String>,
 }
 
 pub(crate) fn request_manager(app: &AppHandle) {
@@ -116,12 +117,14 @@ pub(crate) fn run(background: bool) {
 
     crate::system::logger::install_panic_hook();
     let context = tauri::generate_context!();
-    let hardware = manager::activation::wants_hardware(std::env::args_os().skip(1));
-    if manager::activation::startup(&context.config().identifier, background, hardware) {
-        return;
+    let reuse_hardware = manager::activation::wants_hardware(std::env::args_os().skip(1));
+    match manager::activation::startup(&context.config().identifier, background, reuse_hardware) {
+        manager::activation::Startup::Handled => return,
+        manager::activation::Startup::Recovery(reason) => return recovery(context, reason),
+        manager::activation::Startup::Standard => {}
     }
     let builder = tauri::Builder::default()
-        .manage(Session { hardware: false })
+        .manage(Session { hardware: false, recovery: None })
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !args
                 .iter()
@@ -174,6 +177,9 @@ pub(crate) fn run(background: bool) {
             super::screen_off::turn_off_screen,
         ])
         .setup(|app| {
+            if let Err(error) = manager::activation::listen(app.handle(), false) {
+                crate::log_warn!("MANAGER", "Window activation unavailable: {error}");
+            }
             background_awake::bind(app.handle());
             if let Ok(dir) = app.path().app_local_data_dir() {
                 resources::start(dir.join("resource-history-v1"));
@@ -211,12 +217,45 @@ pub(crate) fn run(background: bool) {
             api.prevent_exit();
         }
         RunEvent::Exit => {
+            manager::activation::stop(app);
             background_awake::release();
             manager::release_session_features();
             resources::flush_on_exit();
         }
         _ => {}
     });
+}
+
+// Do not contend for the stuck process's singleton or touch its battery
+// recovery journal, scan history, startup items, or other shared state.
+fn recovery(mut context: tauri::Context<tauri::Wry>, reason: String) {
+    use super::manager;
+    context.config_mut().identifier.push_str(".recovery");
+    if manager::activation::show_recovery_if_running(&context.config().identifier) {
+        return;
+    }
+    let result = tauri::Builder::default()
+        .manage(Session { hardware: false, recovery: Some(reason) })
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| request_manager(app)))
+        .invoke_handler(tauri::generate_handler![
+            manager::manager_session,
+            manager::manager_health,
+        ])
+        .setup(|app| {
+            if let Err(error) = manager::activation::listen(app.handle(), false) {
+                crate::log_warn!("MANAGER", "Recovery window activation unavailable: {error}");
+            }
+            Ok(())
+        })
+        .build(context);
+    match result {
+        Ok(app) => app.run(|app, event| match event {
+            RunEvent::Ready => request_manager(app),
+            RunEvent::Exit => manager::activation::stop(app),
+            _ => {}
+        }),
+        Err(error) => crate::log_error!("MANAGER", "Recovery window initialization failed: {error}"),
+    }
 }
 
 #[cfg(test)]

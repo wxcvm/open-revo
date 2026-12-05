@@ -77,11 +77,18 @@ fn is_manager_origin(url: &tauri::Url) -> bool {
 fn is_manager_page(url: &tauri::Url) -> bool {
     is_manager_origin(url) && url.query().is_none()
 }
+fn is_recovery_page(url: &tauri::Url) -> bool {
+    is_manager_origin(url) && url.query() == Some("recovery=1")
+}
 fn is_toolbar_page(url: &tauri::Url) -> bool {
     is_manager_origin(url) && url.query() == Some("toolbar=1")
 }
 pub(crate) fn authorize(w: &WebviewWindow, visible: bool) -> Result<usize, String> {
-    if w.label() != LABEL || !w.url().ok().is_some_and(|url| is_manager_page(&url)) {
+    let recovery = w.state::<super::desktop_session::Session>().recovery.is_some();
+    let valid = w.url().ok().is_some_and(|url| {
+        if recovery { is_recovery_page(&url) } else { is_manager_page(&url) }
+    });
+    if w.label() != LABEL || !valid {
         return Err("此功能仅在独立的 OpenRevo 管理中心开放".into());
     }
     if visible && (!w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true)) {
@@ -125,9 +132,7 @@ pub(crate) fn manager_session(
     session: tauri::State<'_, super::desktop_session::Session>,
 ) -> Result<super::desktop_session::Session, String> {
     authorize(&window, true)?;
-    Ok(super::desktop_session::Session {
-        hardware: session.hardware,
-    })
+    Ok(session.inner().clone())
 }
 
 #[tauri::command]
@@ -144,8 +149,17 @@ pub(crate) async fn manager_hardware_panel(
     if maintenance::running() {
         return Err("Windows 维护仍在进行，暂不切换进程。".into());
     }
-    blocking(move || handoff::launch(owner)).await?;
-    app.exit(0);
+    let identifier = app.config().identifier.clone();
+    let already_running = blocking(move || {
+        if activation::hardware_already_running(&identifier)? {
+            return Ok(true);
+        }
+        handoff::launch(owner)?;
+        Ok(false)
+    }).await?;
+    if !already_running {
+        app.exit(0);
+    }
     Ok(())
 }
 
@@ -183,16 +197,25 @@ pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
     }
     // No opener, no extension runtime, and an isolated WebView2 profile. The extension IPC
     // bridge can open this window, but it cannot read it or issue its management commands.
-    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("manager.html".into()))
-        .title("OpenRevo 管理中心")
+    let recovery = app.state::<super::desktop_session::Session>().recovery.is_some();
+    let (url, title, navigation): (&str, &str, fn(&tauri::Url) -> bool) = if recovery {
+        ("manager.html?recovery=1", "OpenRevo 恢复中心", is_recovery_page)
+    } else {
+        ("manager.html", "OpenRevo 管理中心", is_manager_page)
+    };
+    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
+        .title(title)
         .inner_size(1140.0, 802.0)
         .min_inner_size(728.0, 550.0)
         .center()
         .incognito(true)
         .devtools(false)
-        .on_navigation(is_manager_page)
+        .on_navigation(navigation)
         .build()
         .map_err(win::error)?;
+    if recovery {
+        return Ok(());
+    }
     w.on_window_event(|event| {
         if matches!(event, WindowEvent::Destroyed) {
             let _ = storage::cancel(None);

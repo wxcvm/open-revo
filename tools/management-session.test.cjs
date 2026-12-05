@@ -12,19 +12,27 @@ test('Windows manifests inherit the shell token and have no auto-start plugin', 
   assert.doesNotMatch(read('src-tauri/capabilities/default.json'), /autostart:/);
 });
 
-test('ordinary startup can reuse a hardware window without another UAC request', () => {
+test('ordinary startup never elevates, and a stuck owner routes to a separate read-only window', () => {
   const start = read('src-tauri/src/system/manager/activation.rs').split('#[cfg(test)]')[0];
   const desktop = read('src-tauri/src/system/desktop_session.rs');
   const app = read('src-tauri/src/lib.rs');
   assert.match(desktop, /wants_hardware\(std::env::args_os\(\)\.skip\(1\)\)/);
-  assert.match(start, /if background \{\s+return false;/);
-  assert.ok(start.indexOf('reuse(identifier, hardware)') < start.indexOf('handoff::launch(0)'));
+  assert.match(start, /Ok\(None\) => return Startup::Standard/);
+  assert.match(start, /_ if background => return Startup::Handled/);
+  assert.match(start, /SMTO_ABORTIFHUNG \| SMTO_BLOCK, 250/);
+  assert.match(start, /return responsive\(window\);/);
   assert.match(start, /same_desktop_process\(process\)\?/);
   assert.match(start, /process_is_elevated\(process\)\?/);
   assert.match(start, /OpenEventW\(EVENT_MODIFY_STATE/);
   assert.match(start, /request_main_window\(&window, MainWindowMode::Preferred\)/);
-  assert.doesNotMatch(start, /ChangeWindowMessageFilter|SendMessageW|ShellExecuteExW|schtasks|Command::new/);
-  assert.match(app, /activation::listen\(app\.handle\(\)\)/);
+  assert.doesNotMatch(start, /handoff::launch|runas|ChangeWindowMessageFilter|SendMessageW|ShellExecuteExW|schtasks|Command::new/);
+  assert.match(app, /activation::listen\(app\.handle\(\), true\)/);
+
+  const recovery = desktop.slice(desktop.indexOf('fn recovery('), desktop.indexOf('#[cfg(test)]'));
+  assert.match(recovery, /identifier\.push_str\("\.recovery"\)/);
+  assert.match(recovery, /manager::manager_session,\s+manager::manager_health,\s+\]/);
+  assert.doesNotMatch(recovery, /background_awake|resources::|hardware_panel/);
+  assert.match(read('src/manager-entry.tsx'), /mode.get\('recovery'\) === '1' \? <RecoveryView/);
 });
 
 test('the standard-user entry registers no firmware, extension, or startup mutation IPC', () => {
@@ -53,7 +61,9 @@ test('the hardware switch is bound to the first-party visible manager and explic
   const manager = read('src-tauri/src/system/manager/mod.rs');
   const command = manager.slice(manager.indexOf('fn manager_hardware_panel'), manager.indexOf('fn manager_quick_controls'));
   assert.match(command, /authorize\(&window, true\)\?/);
-  assert.match(command, /handoff::launch\(owner\)\)\.await\?;\s+app\.exit\(0\)/);
+  assert.match(command, /hardware_already_running\(&identifier\)\?/);
+  assert.match(command, /handoff::launch\(owner\)\?/);
+  assert.match(command, /if !already_running \{\s+app\.exit\(0\)/);
   const handoff = read('src-tauri/src/system/manager/handoff.rs').split('#[cfg(test)]')[0];
   assert.match(handoff, /std::env::current_exe\(\)/);
   assert.match(handoff, /lpVerb: w!\("runas"\)/);

@@ -127,7 +127,7 @@ fn run_hardware() {
     });
 
     tauri::Builder::default()
-        .manage(crate::system::desktop_session::Session { hardware: true })
+        .manage(crate::system::desktop_session::Session { hardware: true, recovery: None })
         .plugin(single_instance_plugin)
         .invoke_handler(tauri::generate_handler![
             commands::hardware_cmd::get_model_capabilities,
@@ -403,7 +403,7 @@ fn run_hardware() {
         ])
         .setup(move |app| {
             crate::system::boot_trace::open_primary_boot_log();
-            if let Err(error) = crate::system::manager::activation::listen(app.handle()) {
+            if let Err(error) = crate::system::manager::activation::listen(app.handle(), true) {
                 crate::log_warn!("STARTUP", "Hardware panel activation not available: {error}");
             }
             crate::system::background_awake::bind(app.handle());

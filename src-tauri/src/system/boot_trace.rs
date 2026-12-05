@@ -124,7 +124,7 @@ pub fn frontend_ready(window: tauri::WebviewWindow) -> Result<u128, String> {
     let total = BOOT_START_INSTANT.get().map(|s| s.elapsed().as_millis()).unwrap_or(0);
     boot_log(
         "FE_READY",
-        &format!("Frontend DOM Mounted & Handshake Confirmed (+{}ms). WebView2 message loop fully responsive!", total),
+        &format!("Frontend mounted and sent its first IPC handshake (+{}ms).", total),
     );
     mark_boot_completed();
     crate::system::webview_orchestrator::WebviewOrchestrator::global().notify_main_ready();
@@ -149,7 +149,7 @@ pub fn mark_boot_completed() {
     let total = BOOT_START_INSTANT.get().map(|s| s.elapsed().as_millis()).unwrap_or(0);
     boot_log(
         "BOOT_OK",
-        &format!("=== All Boot Tasks Finished in {}ms! Full System Operational. ===", total),
+        &format!("Startup handshake recorded after {}ms.", total),
     );
 }
 
