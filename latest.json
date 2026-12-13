@@ -1,34 +1,34 @@
 {
-  "version": "0.10.0",
-  "commit": "46965029b8cb21de559af94b4bd158f50d3bdb91",
-  "tag": "v0.10.0",
-  "display_version": "v0.10.0",
-  "pub_date": "2026-12-13T06:23:06.181Z",
-  "build_timestamp": 1797142986,
-  "notes": "## OpenRevo 0.10.0 · Windows x64\n\n- **全机安装版**：使用默认 Program Files 目录，Windows 确认安装后，普通权限硬件面板可直接调用独立服务。日常切换均衡／性能、设置键盘背光延时和充电上限无需逐次提升权限，可刷新双风扇转速。限 MECHREVO XINGYAO Series-P916F-STX、BIOS 1.15。\n- **充电上限**：仅复用系统中已经可用的对应设备，不安装内核驱动。设备不可用时单独说明，不影响其他读数。关闭上限会清除原阈值。所有设置按硬件回读确认，状态变化后先刷新再操作。\n- **其他机器与便携版**：仍可普通权限查看资源和管理 Windows。便携版不注册服务。完整管理员面板保持独立，仍需 Windows 确认。此次未增加风扇强冷或自定义曲线写入。\n- **更新**：本分支的更新清单和下载文件统一来自 wxcvm/open-revo 的同一 GitHub Release。升级前从托盘退出旧版本；首次从旧版升级请下载 x64-Setup.exe，保留已有便携目录。\n- 安装版卸载时移除服务。发布文件附 SHA-256 校验，未进行代码签名。\r\n",
+  "version": "0.10.1",
+  "commit": "10d8eb26d8f233005ea4961791cc2c5e17bb6732",
+  "tag": "v0.10.1",
+  "display_version": "v0.10.1",
+  "pub_date": "2026-12-13T14:44:17.100Z",
+  "build_timestamp": 1797173057,
+  "notes": "## OpenRevo 0.10.1 · 控制中心回归单窗口\r\n\r\n- 双击直接打开原版完整状态总览，普通用户启动、托盘唤回和打开管理中心不再请求管理员权限。登录启动保持托盘模式。\r\n- 管理中心成为原面板内的标签：内存、容量和可清理空间直达明细。切换标签保留扫描任务，回收仍需预览确认。\r\n- MECHREVO P916F-STX / BIOS 1.15：原版性能模式、键盘背光延时、双风扇转速及电池充电阈值接入安装版服务。常规遥测不访问充电设备；配置变更要求实际回读，失败时不自动重放。\r\n- 修复生产构建的管理页来源校验与实际协议不一致。硬件服务与图形界面进程分离，服务不启动 GUI、不接收脚本、路径或裸寄存器操作。\r\n- Windows x64：使用 x64-Setup.exe 覆盖更新，安装或升级服务时由 Windows 确认。已有系统工具或卸载程序可能单独请求授权。便携程序不含服务。此版本未进行代码签名。\r\n",
   "assets": {
     "binary_only": {
       "filename": "open-revo.exe",
-      "size": 7986176,
-      "sha256": "74dea97d2afaa4ac9fc8e9f2e0e4a0a0f4d53017ca0a54b0e9206ae721e3e608",
+      "size": 7877120,
+      "sha256": "90ad721676232675f934dae4c7f307af9dacb97434a2198a9641891f7b1eecf9",
       "sources": {
-        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.0/open-revo.exe"
+        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.1/open-revo.exe"
       }
     },
     "installer": {
-      "filename": "OpenRevo-v0.10.0-x64-Setup.exe",
-      "size": 3117819,
-      "sha256": "d2c6bbff1a90b440f0fedddee27acc29e2065028913eba5aec6f65a6af2705c9",
+      "filename": "OpenRevo-v0.10.1-x64-Setup.exe",
+      "size": 3103973,
+      "sha256": "4b8cab9f3dbacb6396b47399c4a653e766755decd848de639c466ad01edee96b",
       "sources": {
-        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.0/OpenRevo-v0.10.0-x64-Setup.exe"
+        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.1/OpenRevo-v0.10.1-x64-Setup.exe"
       }
     },
     "portable": {
-      "filename": "OpenRevo-v0.10.0-portable.7z",
-      "size": 2623682,
-      "sha256": "9bb2476c2ec250375a13652e7cf9f9436e90aa48d328c8e1e6768ece706764f3",
+      "filename": "OpenRevo-v0.10.1-portable.7z",
+      "size": 2615026,
+      "sha256": "b2fbbadc9a0331048b8a7c5430c57c42009d9bf53ca22171b72fc7cf1378ba0f",
       "sources": {
-        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.0/OpenRevo-v0.10.0-portable.7z"
+        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.1/OpenRevo-v0.10.1-portable.7z"
       }
     }
   }
