@@ -6,11 +6,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 (async () => {
   const root = path.resolve(__dirname, '..');
-  const { createServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')));
-  const server = await createServer({ root, server: { host: '127.0.0.1', port: 1442, strictPort: true, hmr: false } });
+  const { createServer, preview } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')));
+  const production = process.env.OPENREVO_TEST_DIST === '1';
+  const server = production ? await preview({ root, preview: { host: '127.0.0.1', port: 1442, strictPort: true } }) : await createServer({ root, server: { host: '127.0.0.1', port: 1442, strictPort: true, hmr: false } });
   let browser;
   try {
-    await server.listen();
+    if (!production) await server.listen();
     browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
     const p = await browser.newPage({ viewport: { width: 1050, height: 760 } });
     const errors = [];
@@ -35,6 +36,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       const desktopKey = 'desktop:' + 'a'.repeat(64);
       const standby = { reason_code: 1, entered: true, disconnected: true, on_ac: false,
         sleep_us: 266729578, screen_off_us: 290145, scenario: 104, boot: 12 };
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
       window.calls = [];
       const hardware = { mode: 2, timer: 600, fans: [0, 2510], charge: [1, 80, 100], warnings: [] };
       const status = (kind, state) => ({ id: kind === 'cleanup' ? 45 : 43, kind, state,
@@ -46,7 +48,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         progress: { files: 82, skipped: 1, logical: 2048000, allocated: 2097152 },
         stats: { logical: 2048000, allocated: 2097152, aliases: 2, unknown_allocation: 1 },
       });
-      window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      window.__TAURI_INTERNALS__ = { transformCallback: () => 1, metadata: {currentWindow:{label:'main'},currentWebview:{label:'main'}}, invoke: async (cmd, args) => {
+        if (location.pathname === '/' && !cmd.startsWith('manager_') && cmd !== 'open_pc_manager') {
+          if (cmd === 'get_custom_plugins') return [];
+          if (cmd === 'get_app_config') return {};
+          return null;
+        }
         window.calls.push([cmd, args]);
         switch (cmd) {
           case 'manager_session': return { hardware: false,
@@ -154,13 +161,20 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.deepEqual(new Set(await p.evaluate(() => window.calls.map(([name]) => name))),
       new Set(['manager_session', 'manager_health']));
     assert.equal(await p.getByRole('button', { name: '打开完整硬件调校' }).count(), 0);
-    await p.goto('http://127.0.0.1:1442/manager.html?view=hardware');
-    await p.getByRole('heading', { name: '硬件面板', exact: true }).waitFor();
-    const overview = p.getByRole('region', { name: '硬件状态总览' });
-    await overview.getByText('Fixture Processor').waitFor();
-    await overview.getByText('43%', { exact: true }).waitFor();
-    await overview.getByText('未取得', { exact: true }).waitFor();
-    await overview.getByText('0%', { exact: true }).waitFor();
+    await p.goto('http://127.0.0.1:1442/?preview=bld');
+    await p.locator('.nav-tab').filter({hasText:'管理中心'}).click();
+    await p.locator('.shell-viewport .manager-inline').waitFor();
+    assert.equal(p.context().pages().length, 1);
+    assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'open_pc_manager')), false);
+    await p.locator('.nav-tab').filter({hasText:'状态总览'}).click();
+    assert.equal(await p.locator('.manager-inline').count(), 0);
+    await p.goto('http://127.0.0.1:1442/manager.html');
+    await p.getByText('Fixture Update').waitFor();
+    assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'manager_scan')), false);
+    const b = (name, parent = p) => parent.getByRole('button', { name, exact: typeof name === 'string' });
+    const tab = name => b(name, p.getByRole('navigation', { name: '管理中心导航' })).click();
+    assert.equal(await p.locator('.manager-pulse button').count(), 3);
+    await tab('快捷控制');
     const hw = p.getByRole('region', { name: '日常硬件控制' });
     await hw.getByText(/风扇 1：0 RPM/).waitFor();
     await hw.getByRole('button', { name: '性能' }).click();
@@ -177,18 +191,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       [{ op: 'status' }, { op: 'mode', expected: 2, value: 3 }, { op: 'timer', expected: 600, seconds: 0 },
         { op: 'charge', enabled: 1, first: 80, second: 100, limit: 100 }, { op: 'status' }]);
     assert.equal(await p.evaluate(() => window.calls.some(([name]) => name === 'manager_hardware_panel')), false);
-    await p.getByRole('button', { name: '电脑体检', exact: true }).click();
-    await p.getByRole('heading', { name: '管理中心', exact: true }).waitFor();
-    await p.goto('http://127.0.0.1:1442/manager.html');
-    await p.getByText('Fixture Update').waitFor();
-    assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'manager_scan')), false);
-    const b = (name, parent = p) => parent.getByRole('button', { name, exact: typeof name === 'string' });
-    const tab = name => b(name, p.getByRole('navigation', { name: '管理中心导航' })).click();
-    await p.getByText(/标准权限管理模式/).waitFor();
-    assert.equal(await p.evaluate(() => window.calls.some(([c]) => c === 'manager_set_quick_control' || c === 'manager_hardware_panel')), false);
-    await b('打开完整硬件调校').click();
-    await p.getByText('已取消 Windows 管理员确认，管理中心保持打开。').waitFor();
-    assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_hardware_panel').length), 1);
+    assert.equal(await b('打开完整硬件调校').count(), 0);
     const controls = p.getByRole('region', { name: '本机快捷控制' });
     await controls.getByRole('slider', { name: '输出音量' }).fill('51');
     await b('应用音量', controls).click();
@@ -211,6 +214,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await b('停止保活').waitFor(); // Black screen does not stop the task lease.
     await b('停止保活').click();
     await b('开启保活').waitFor();
+    await tab('电脑体检');
     await b('开始全面体检').click();
     await p.getByText(/1 个可回收候选 · 已知占盘/).waitFor();
     assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_apply').length), 0);
@@ -229,7 +233,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_apply').length), 0);
     await tab('存储与清理');
     await b('选择目录并扫描').click();
-    assert.equal(await b('打开完整硬件调校').isDisabled(), true);
+    assert.equal(await b('打开完整硬件调校').count(), 0);
     await b('取消扫描').click();
     await p.getByText(/已取消；以下不作为完整统计/).waitFor();
     await b('扫描选中卷').click();
@@ -303,6 +307,6 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     console.log('PASS management center: health scan and preview, permissions, awake, storage, startup, exact desktop uninstall/readback, network and standby evidence, narrow layout');
   } finally {
     if (browser) await browser.close();
-    await server.close();
+    if (production) server.httpServer.close(); else await server.close();
   }
 })().catch(e => { console.error(e); process.exitCode = 1; });

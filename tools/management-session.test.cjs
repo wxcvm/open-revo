@@ -50,7 +50,7 @@ test('ordinary startup never elevates, and a stuck owner routes to a separate re
   assert.match(start, /OpenEventW\(EVENT_MODIFY_STATE/);
   assert.match(start, /request_main_window\(&window, MainWindowMode::Preferred\)/);
   assert.doesNotMatch(start, /handoff::launch|runas|ChangeWindowMessageFilter|SendMessageW|ShellExecuteExW|schtasks|Command::new/);
-  assert.match(app, /activation::listen\(app\.handle\(\), true\)/);
+  assert.match(app, /activation::listen\(app\.handle\(\), !standard\)/);
 
   const recovery = desktop.slice(desktop.indexOf('fn recovery('), desktop.indexOf('#[cfg(test)]'));
   assert.match(recovery, /identifier\.push_str\("\.recovery"\)/);
@@ -60,50 +60,40 @@ test('ordinary startup never elevates, and a stuck owner routes to a separate re
   const manager = read('src-tauri/src/system/manager/mod.rs');
   assert.match(manager, /standard-webview-root\.txt/);
   assert.match(manager, /if recovery \{ "recovery" \} else \{ "management" \}/);
-  assert.match(manager, /if !session.hardware \{[\s\S]*?builder\.data_directory\(standard_webview_directory\(app, recovery\)\?\)/);
+  assert.match(manager, /on_navigation\(is_recovery_page\)/);
+  assert.match(read('src-tauri/src/system/window.rs'), /root.join\("dashboard"\)/);
 });
 
-test('the standard-user entry registers no firmware, extension, or startup mutation IPC', () => {
-  const standard = read('src-tauri/src/system/desktop_session.rs');
-  const handlers = standard.slice(standard.indexOf('.invoke_handler('), standard.indexOf('.setup('));
-  assert.match(handlers, /manager::manager_session/);
-  assert.match(handlers, /manager::manager_hardware_service/);
-  assert.match(handlers, /manager::manager_hardware_panel/);
-  assert.match(handlers, /hardware_overview::manager_hardware_overview/);
-  assert.match(handlers, /manager::manager_set_quick_control/);
-  assert.match(handlers, /manager::manager_save_volume_snapshot/);
-  assert.match(handlers, /background_awake::set_background_awake/);
-  assert.doesNotMatch(handlers, /hardware_cmd|raw_ec_cmd|market_cmd|updater|widget_manager|autostart/);
-  assert.doesNotMatch(standard, /spawn_hardware_state_restore|init_hooks\(|Auto-load|set_autostart/);
-  const launch = read('src-tauri/src/lib.rs');
-  const hardwareGate = launch.slice(launch.indexOf('Mode::Hardware'), launch.indexOf('fn run_hardware()'));
-  assert.match(hardwareGate, /verify_interactive_account\(\).*wait_for_parent/s);
-  assert.ok(hardwareGate.indexOf('wait_for_parent') < hardwareGate.indexOf('run_hardware()'));
-  assert.match(standard, /\(Some\(true\), true\) => Mode::RefuseBackgroundElevation/);
-  assert.match(standard, /\(None, _\) => Mode::RefuseUnverifiedToken/);
-  assert.match(launch, /Mode::Management => desktop_session::run\(background\)/);
-  const hardware = launch.slice(launch.indexOf('fn run_hardware()'));
-  assert.ok(hardware.indexOf('.setup(') < hardware.indexOf('EcBridge::auto_load()'));
-  assert.ok(hardware.indexOf('.plugin(single_instance_plugin)') < hardware.indexOf('.setup('));
+test('ordinary launch and tray use the original panel without a UAC handoff', () => {
+  const desktop = read('src-tauri/src/system/desktop_session.rs');
+  const app = read('src-tauri/src/lib.rs');
+  assert.match(desktop, /STANDARD.store\(true, Ordering::Release\);\s*crate::run_hardware\(\)/);
+  assert.match(app, /hardware: !standard/);
+  assert.match(app, /if standard \|\| !crate::hal::platform_probe::needs_acpi_kernel_driver/);
+  assert.match(app, /if !standard \{\s*crate::system::power::spawn_hardware_state_restore/);
+  assert.match(app, /verify_interactive_account\(\)/);
+  assert.match(desktop, /\(Some\(true\), true\) => Mode::RefuseBackgroundElevation/);
+  assert.match(desktop, /\(None, _\) => Mode::RefuseUnverifiedToken/);
+  assert.match(read('package.json'), /tauri build --features custom-protocol --config/);
+  for (const code of [app, desktop, read('src-tauri/src/system/manager/mod.rs')]) {
+    assert.doesNotMatch(code, /handoff::launch|runas|schtasks|manager_hardware_panel/);
+  }
+  assert.match(read('src-tauri/src/hal/xingyao.rs'), /openrevo_hardware::request\(action\)/);
+  assert.match(read('src-tauri/src/commands/charge_cmd.rs'), /openrevo_hardware::Action::Charge/);
 });
 
-test('the hardware switch is bound to the first-party visible manager and explicitly confirmed by Windows', () => {
+test('management tab stays in first-party main and never launches a new shell', () => {
   const manager = read('src-tauri/src/system/manager/mod.rs');
-  const command = manager.slice(manager.indexOf('fn manager_hardware_panel'), manager.indexOf('fn manager_quick_controls'));
+  const dashboard = read('src/components/FullDashboard.tsx');
   assert.match(manager, /GetWindowThreadProcessId\(hwnd, Some\(&mut owner\)\)/);
   assert.match(manager, /owner == std::process::id\(\)/);
-  assert.match(manager, /IsWindowVisible\(hwnd\)\.as_bool\(\)\s+&& !IsIconic\(hwnd\)\.as_bool\(\)/);
-  assert.match(manager, /manager\.html\?view=hardware/);
-  assert.match(command, /authorize\(&window, true\)\?/);
-  assert.match(command, /hardware_already_running\(&identifier\)\?/);
-  assert.match(command, /handoff::launch\(owner\)\?/);
-  assert.match(command, /if !already_running \{\s+app\.exit\(0\)/);
-  const handoff = read('src-tauri/src/system/manager/handoff.rs').split('#[cfg(test)]')[0];
-  assert.match(handoff, /std::env::current_exe\(\)/);
-  assert.match(handoff, /lpVerb: w!\("runas"\)/);
-  assert.match(handoff, /win::creation\(parent\)\? != tag\.created/);
-  assert.match(handoff, /WaitForSingleObject\(parent, EXIT_TIMEOUT_MS\)/);
-  assert.doesNotMatch(handoff, /schtasks|CreateProcess|Command::new|Shell_TrayWnd/);
+  assert.match(manager, /IsWindowVisible\(hwnd\)\.as_bool\(\)\s*&& !IsIconic\(hwnd\)\.as_bool\(\)/);
+  assert.match(manager, /is_main_page\(&url\)/);
+  assert.match(manager, /emit_to\("main", "openrevo-inline-manager"/);
+  assert.doesNotMatch(manager, /manager\.html\?view=hardware|OpenRevo 管理中心/);
+  assert.match(dashboard, /<ManagerApp active=\{activeTab === 'manager'\}/);
+  assert.doesNotMatch(dashboard, /open_pc_manager/);
+  assert.match(read('src-tauri/src/system/tray.rs'), /"manager-open" => super::desktop_session::request_management/);
 });
 
 test('boot, logging, and power restore contain no code to regenerate a removed startup task', () => {
@@ -123,8 +113,8 @@ test('both tray modes share a task-neutral system-only request', () => {
   assert.match(awake, /PowerSetRequest\(handle, PowerRequestSystemRequired\)/);
   assert.doesNotMatch(awake, /ARTEX|PowerRequestDisplayRequired|SetThreadExecutionState/);
   assert.match(tray, /let \(background_awake_item, timed_awake\) = build_background_awake_items\(app\)/);
-  assert.match(standard, /let \(awake, timed\) = super::tray::build_background_awake_items\(app\)/);
-  assert.match(standard, /super::tray::handle_background_awake_event\(app, id\)/);
+  assert.match(standard, /crate::run_hardware/);
+  assert.match(tray, /handle_background_awake_event/);
 });
 
 test('all screen-off entries go through the same standby capability check', () => {
@@ -152,7 +142,7 @@ test('desktop uninstall never hands a WebView command to an elevated shell', () 
   assert.match(desktop, /fn helper_entry[\s\S]*?confirm_then_dispatch\(0,\s*&target\)/);
   assert.match(win, /run_desktop_uninstaller_helper[\s\S]*?same_account\(token\.0[\s\S]*?TokenPrimary[\s\S]*?CreateProcessWithTokenW/);
   assert.ok(entry.indexOf('desktop_uninstaller_helper()') < entry.indexOf('desktop_session::entry()'));
-  for (const file of ['lib.rs', 'system/desktop_session.rs']) {
+  for (const file of ['lib.rs']) {
     const code = read(paths + file);
     assert.match(code, /manager::manager_uninstall_readback/);
     assert.match(code, /manager::manager_connection/);

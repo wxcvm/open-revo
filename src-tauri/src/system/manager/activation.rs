@@ -240,7 +240,7 @@ pub(crate) fn startup(identifier: &str, background: bool, reuse_hardware: bool, 
         Ok(Some(instance)) => instance,
         Err(error) => return Startup::Recovery(error),
     };
-    if !instance.elevated && wake_existing(identifier, &instance, "OpenRevo 管理中心", landing) {
+    if !instance.elevated && wake_existing(identifier, &instance, "OpenRevo", landing) {
         return Startup::Handled;
     }
     if instance.elevated && reuse_hardware && wake_existing(identifier, &instance, "OpenRevo", Landing::Hardware) {
@@ -251,21 +251,6 @@ pub(crate) fn startup(identifier: &str, background: bool, reuse_hardware: bool, 
     } else {
         format!("现有 OpenRevo 会话（PID {}）未能打开窗口。", instance.pid)
     })
-}
-
-// Used only by the visible manager button. Never prompt for a second elevated
-// session when the existing owner cannot be safely reused.
-pub(super) fn hardware_already_running(identifier: &str) -> win::Outcome<bool> {
-    match existing(identifier)? {
-        Some(instance) if instance.elevated => {
-            if wake_existing(identifier, &instance, "OpenRevo", Landing::Hardware) {
-                Ok(true)
-            } else {
-                Err(format!("硬件窗口未响应（PID {}）。退出该会话后再打开硬件面板。", instance.pid))
-            }
-        }
-        _ => Ok(false),
-    }
 }
 
 pub(crate) fn show_recovery_if_running(identifier: &str) -> bool {

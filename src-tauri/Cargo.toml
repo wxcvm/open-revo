@@ -1,6 +1,6 @@
 [package]
 name = "open-revo"
-version = "0.10.0"
+version = "0.10.1"
 description = "Lightweight Custom Control Center for Mechrevo Laptops"
 license = "GPL-3.0-or-later"
 edition = "2021"

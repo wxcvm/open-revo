@@ -24,6 +24,7 @@ pub const MAX_REPLY: usize = 4096;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Status {},
+    Telemetry {},
     Mode {
         expected: u8,
         value: u8,
@@ -43,6 +44,7 @@ impl Action {
     pub fn validate(self) -> Result<Self, String> {
         match self {
             Self::Status {}
+            | Self::Telemetry {}
             | Self::Mode {
                 expected: 2 | 3,
                 value: 2 | 3,
@@ -57,13 +59,13 @@ impl Action {
                 enabled: 0 | 1,
                 first: 0..=100,
                 second: 0..=100,
-                limit: 60 | 70 | 80 | 85 | 90 | 95 | 100,
+                limit: 1..=100,
             } => Ok(self),
             _ => Err("硬件操作或参数不受支持".into()),
         }
     }
 }
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Snapshot {
     pub mode: Option<u8>,
     pub timer: Option<u16>,
@@ -164,7 +166,7 @@ mod tests {
             r#"{"op":"execute"}"#,
             r#"{"op":"mode","value":3}"#,
             r#"{"op":"mode","expected":3,"value":255}"#,
-            r#"{"op":"charge","enabled":0,"first":0,"second":0,"limit":1}"#,
+            r#"{"op":"charge","enabled":0,"first":0,"second":0,"limit":101}"#,
             r#"{"op":"timer","expected":10,"seconds":65535}"#,
         ] {
             assert!(

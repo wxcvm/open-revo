@@ -86,6 +86,30 @@ fn report_abandoned_mutex() {
 pub async fn get_native_charge_state() -> Result<ChargeState, String> {
     let state = tauri::async_runtime::spawn_blocking(|| {
         let gate = identity_gate();
+        if gate.is_matched() && crate::hal::xingyao::via_service() {
+            let mut state = ChargeState {
+                matched: true,
+                available: false,
+                enabled: None,
+                threshold1: None,
+                threshold2: None,
+                reason: None,
+            };
+            match crate::hal::xingyao::exchange(openrevo_hardware::Action::Status {}) {
+                Ok(s) => {
+                    if let Some((enabled, first, second)) = s.charge {
+                        state.enabled = Some(enabled);
+                        state.threshold1 = Some(first);
+                        state.threshold2 = Some(second);
+                        state.available = true;
+                    } else {
+                        state.reason = Some(s.warnings.join("；"))
+                    }
+                }
+                Err(e) => state.reason = Some(e),
+            }
+            return state;
+        }
         p916f_charge::query_state(&gate)
     })
     .await
@@ -108,6 +132,26 @@ pub async fn apply_native_charge_policy(
 ) -> Result<ApplyOutcome, String> {
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let gate = identity_gate();
+        if gate.is_matched() && crate::hal::xingyao::via_service() {
+            p916f_charge::validate_request(enabled, threshold)?;
+            let s = crate::hal::xingyao::exchange(openrevo_hardware::Action::Charge {
+                enabled: expected.enabled,
+                first: expected.threshold1,
+                second: expected.threshold2,
+                limit: threshold,
+            })?;
+            let (enabled, threshold1, threshold2) = s.charge.ok_or("未取得充电回读")?;
+            return Ok(ApplyOutcome {
+                applied: true,
+                failed: None,
+                rollback: None,
+                state: Some(NativeChargeSnapshot {
+                    enabled,
+                    threshold1,
+                    threshold2,
+                }),
+            });
+        }
         p916f_charge::apply_policy(&gate, enabled, threshold, expected)
     })
     .await

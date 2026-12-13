@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, AppWindow, ClipboardList, Cpu, Gauge, HardDrive, History, ListStart, Network, Shield, ShieldCheck, Wrench, Zap } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { HardwareControls } from './HardwareControls';
-import { HardwareOverview } from './HardwareOverview';
 import { ResourceOverview } from '../monitor/ResourceOverview';
 import { bytes, bps, percent } from '../monitor/ResourceChart';
 import type { Minute } from '../monitor/ResourceChart';
@@ -19,8 +17,8 @@ import { dateTime, manager, textError } from './api';
 import type { Action, AppInfo, Health, Peak, Preview, Receipt, RemovalResult, Scan, Session, ShellPage, Startup, UpdateInfo, WindowsEvent, WindowsInventory } from './api';
 
 const NAV = [
-  { id: 'hardware', title: '硬件面板', icon: Cpu },
   { id: 'health', title: '电脑体检', icon: ShieldCheck },
+  { id: 'hardware', title: '快捷控制', icon: Cpu },
   { id: 'protection', title: '防护与更新', icon: Shield },
   { id: 'resources', title: '资源去向', icon: Gauge },
   { id: 'storage', title: '存储与清理', icon: HardDrive },
@@ -88,17 +86,12 @@ function HealthView({ health, generation, navigate }: { health: Query<Health>; g
   const h = health.data, m = h?.memory, update = windows.data?.updates[0];
   const low = (h?.volumes ?? []).filter(v => v.total && v.free != null && v.free / v.total < 0.10);
   return <div className="manager-stack">
-    <section className="resource-panel manager-heading">
-      <h2>看见资源，查清问题</h2>
-      <p>体检只读。读数来自 Windows 提供方；需要改动时另行预览和确认。</p>
-      <small>{h ? 'Windows 即时读数 · ' + dateTime(h.time_ms) : '等待 Windows 即时读数'}</small>
-      <Reading q={health} label="系统体检" />
-    </section>
+    <Reading q={health} label="系统体检" />
     <div className="manager-card-grid">
       <section className="resource-panel manager-card">
         <h3><Gauge size={18} /> 内存压力</h3><strong>{m ? m.load + '%' : unavailable}</strong>
         <p>{m ? '可用 ' + bytes(m.available) + ' / Windows 可见 ' + bytes(m.visible) : '来源：Windows 物理内存状态'}</p>
-        <p>{m && m.load >= 85 ? '此样本已用偏高；到资源去向核对进程、待机和系统占用。' : '待机缓存已经计入可用量，不是丢失的内存。'}</p>
+        {m && <progress aria-label="当前内存负载" max={100} value={m.load} />}
         <button className="toggle-btn" onClick={() => navigate('resources')}>查看资源去向</button>
       </section>
       <section className="resource-panel manager-card">
@@ -351,22 +344,15 @@ function SessionControls({ session }: { session: Query<Session> }) {
     <div className="resource-line">
       <h3>后台任务保活</h3>
     </div>
-    {session.data?.hardware === false && <p>标准权限管理模式：未加载驱动或固件控制；完整硬件调校入口在窗口顶部。</p>}
+    {session.data?.hardware === false && <p>普通权限 · 保活时长和电池策略独立设置。</p>}
     {session.data?.hardware === true && <p>管理员硬件会话：仅手动启动，应用不登记或重建登录自启任务。</p>}
     <BackgroundAwakeControl />
   </section>;
 }
-export function ManagerApp() {
-  const [page, setPage] = useState<Page>(() =>
-    new URLSearchParams(window.location.search).get('view') === 'hardware' ? 'hardware' : 'health');
-  useEffect(() => {
-    let stopped = false;
-    let off: (() => void) | undefined;
-    void listen<string>('openrevo-manager-page', ({ payload }) => {
-      if (!stopped && (payload === 'hardware' || payload === 'health')) setPage(payload);
-    }).then(unlisten => { if (stopped) unlisten(); else off = unlisten; }).catch(() => {});
-    return () => { stopped = true; off?.(); };
-  }, []);
+export function ManagerApp({ active = true }: { active?: boolean }) {
+  const [page, setPage] = useState<Page>('health');
+  const content = useRef<HTMLElement>(null);
+  useEffect(() => { if (content.current) content.current.scrollTop = 0; }, [page]);
   const [timelineFilter, setTimelineFilter] = useState('all');
   const [version, setVersion] = useState(0);
   const [healthGeneration, setHealthGeneration] = useState(0);
@@ -376,12 +362,9 @@ export function ManagerApp() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [openingHardware, setOpeningHardware] = useState(false);
-  const [hardwareError, setHardwareError] = useState('');
   const session = useRead(manager.session);
   const health = useRead(manager.health, healthGeneration);
   const intent = useRef(false);
-  const handoff = useRef(false);
   const scanActive = job?.state === 'running' || job?.state === 'canceling';
   const scanId = job?.id;
   useEffect(() => {
@@ -405,16 +388,6 @@ export function ManagerApp() {
     timer = window.setTimeout(poll, 300);
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [scanId, scanActive]);
-
-  const openHardware = async () => {
-    if (!session.data || handoff.current || (!session.data.hardware && (scanActive || preview || busy))) return;
-    handoff.current = true;
-    setOpeningHardware(true);
-    setHardwareError('');
-    try { await manager.hardwarePanel(); }
-    catch (cause) { setHardwareError(textError(cause)); }
-    finally { handoff.current = false; setOpeningHardware(false); }
-  };
 
   const open = (p: ShellPage) => { setError(''); void manager.shell(p).catch(e => setError(textError(e))); };
   const startHealthCheck = async () => {
@@ -475,30 +448,47 @@ export function ManagerApp() {
     return () => window.removeEventListener('keydown', escape);
   }, [preview]);
 
-  return <div className="manager-shell">
-    <header className="manager-hero">
-      <div><small>OPENREVO · {__APP_VERSION__}</small><h1>{page === 'hardware' ? '硬件面板' : '管理中心'}</h1><p>{page === 'hardware' ? '硬件读数与常用控制' : '系统体检、空间分析与可核对的维护'}</p></div>
-      <section className="manager-hero-actions" aria-label="硬件面板入口">
-        <button type="button" className="toggle-btn active-indigo"
-          disabled={!session.data || openingHardware || (!session.data.hardware && (scanActive || !!preview || busy))}
-          onClick={() => void openHardware()}><Cpu size={17} /> {openingHardware ? '等待 Windows 确认…' :
-            session.data?.hardware ? '返回完整硬件面板' : '打开完整硬件调校'}</button>
-        {session.data?.hardware === false && <small>{scanActive || preview || busy ? '先完成或取消本次维护' :
-          '高级调校与扩展 · Windows 会请求管理员确认；切换结束本次保活'}</small>}
-        {(hardwareError || session.error) && <small className="manager-error" role="alert">{hardwareError || session.error}</small>}
-      </section>
-    </header>
-    <nav aria-label="管理中心导航" className="manager-nav">{NAV.map(({ id, title, icon: Icon }) =>
-      <button key={id} aria-current={page === id ? 'page' : undefined} type="button" className={'toggle-btn ' + (page === id ? 'active-indigo' : '')}
-        onClick={() => navigate(id)}><Icon size={16} /> {title}</button>)}
+  if (!active) return null;
+  const selected = NAV.find(item => item.id === page)!;
+  const memory = health.data?.memory;
+  const drives = (health.data?.volumes ?? []).filter(d => d.free != null && d.total)
+    .sort((a,b) => (a.free! / a.total!) - (b.free! / b.total!));
+  const drive = drives[0];
+  return <div className="manager-shell manager-inline">
+    <nav aria-label="管理中心导航" className="manager-rail">
+      {NAV.map(({ id, title, icon: Icon }, index) => <div key={id}>
+        {index === 0 && <small>概览</small>}{index === 3 && <small>系统维护</small>}{index === 7 && <small>问题排查</small>}
+        <button type="button" aria-current={page === id ? 'page' : undefined}
+          onClick={() => navigate(id)}><Icon size={15} />{title}</button>
+      </div>)}
     </nav>
-    <main className="manager-content">
+    <main className="manager-content" ref={content}>
+      <div className="manager-section-title">
+        <h2>{selected.title}</h2>
+        {page === 'health' && <><small>{health.data ? '更新于 ' + dateTime(health.data.time_ms) : '正在读取本机状态'}</small>
+          <button className="toggle-btn" disabled={health.loading} onClick={() => setHealthGeneration(n => n + 1)}>刷新体检</button></>}
+      </div>
+      {page === 'health' && <div className="manager-pulse">
+        <button onClick={() => navigate('resources')}>
+          <Gauge size={16} /><span>内存占用</span><strong>{memory ? memory.load + '%' : '—'}</strong>
+          <small>{memory ? '可用 ' + bytes(memory.available) : '查看进程'}</small>
+        </button>
+        <button onClick={() => navigate('storage')}>
+          <HardDrive size={16} /><span>{drive ? drive.root + ' 可用' : '磁盘余量'}</span>
+          <strong>{drive ? bytes(drive.free) : '—'}</strong>
+          <small>{drive ? '共 ' + bytes(drive.total) : '查看存储'}</small>
+        </button>
+        <button onClick={() => navigate('storage')}>
+          <Zap size={16} /><span>可清理空间</span>
+          <strong>{summary ? bytes(summary.allocated) : scanActive ? '扫描中' : '未扫描'}</strong>
+          <small>{summary ? summary.candidates + ' 项候选' : '只读检查 · 不自动删除'}</small>
+        </button>
+      </div>}
       {error && <p className="manager-error" role="alert">{error}</p>}
       {notice && <p className="manager-notice" role="status">{notice}</p>}
       {last && page !== 'receipts' && <ReceiptView receipt={last} compact />}
-      {page === 'hardware' && <div className="manager-stack"><HardwareOverview />{session.data?.hardware === false && <HardwareControls />}<SessionControls session={session} /><QuickControls /></div>}
-      {page === 'health' && <><div className="manager-top-action"><button className="toggle-btn" disabled={health.loading}
-        onClick={() => setHealthGeneration(n => n + 1)}>刷新体检</button></div>
+      {page === 'hardware' && <div className="manager-stack">{session.data?.hardware === false && <HardwareControls />}<QuickControls /><SessionControls session={session} /></div>}
+      {page === 'health' && <>
         <div className="manager-stack">
           <section className="resource-panel" aria-label="快速体检与整理">
             <div className="resource-line"><h3><Zap size={18} /> 快速体检与整理</h3><div className="resource-actions">
@@ -506,7 +496,7 @@ export function ManagerApp() {
                 onClick={() => void startHealthCheck()}>开始全面体检</button>
               <button type="button" className="toggle-btn" onClick={() => navigate('resources')}>找出占用并整理</button>
             </div></div>
-            <p>刷新内存、卷和防护读数，重读更新历史，并扫描当前用户可回收的临时文件与缓存。体检不删除文件、不结束进程、不改变系统设置。</p>
+            <p>检查临时文件与缓存，列出可回收项目。预览并确认后才会移入回收站。</p>
             {cleanup && scanActive && <p role="status">正在检查可回收项目 · 已核对 {cleanup.progress.files.toLocaleString()} 个文件
               {cleanup.state === 'canceling' ? ' · 正在取消' : <> · <button type="button" className="toggle-btn"
                 onClick={() => void manager.cancel(cleanup.id).catch(error => setError(textError(error)))}>取消体检扫描</button></>}
@@ -526,7 +516,7 @@ export function ManagerApp() {
               <p>仅在预览并确认后移入回收站；回收不等于已释放磁盘空间。</p>
             </>}
           </section>
-          <HealthView health={health} generation={healthGeneration} navigate={navigate} /><SmartCleanup /><SessionControls session={session} /><QuickControls /></div></>}
+          <HealthView health={health} generation={healthGeneration} navigate={navigate} /><SmartCleanup /></div></>}
       {page === 'protection' && <MaintenanceView open={open} />}
       {page === 'storage' && <StorageView volumes={health.data?.volumes ?? []} job={job} setJob={setJob} open={open} preview={a => void prepare(a)} />}
       {page === 'resources' && <><TaskManagerGuard /><ResourceOverview onCloseProcess={process => void prepare({ kind: 'close', process })}

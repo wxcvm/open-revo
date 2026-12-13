@@ -231,7 +231,7 @@ pub fn handle_tray_menu_event(
         return;
     }
     match event_id {
-        "manager-open" => super::desktop_session::request_manager(app_handle),
+        "manager-open" => super::desktop_session::request_management(app_handle),
         "mode_full_panel" => {
             crate::log_info!("TRAY", "Menu 'mode_full_panel' (完整面板) clicked");
             crate::system::window::switch_to_full_panel(app_handle);

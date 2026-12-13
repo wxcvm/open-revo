@@ -131,7 +131,20 @@ export default function App() {
   const isBldPreview = urlParams?.get('preview') === 'bld';
 
   const [isExpanded, setIsExpanded] = useState(isBldPreview);
-  const [activeTab, setActiveTab] = useState<'overview' | 'monitor' | 'gpu' | 'tuning' | 'lighting' | 'water' | 'system' | 'sponsor'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'monitor' | 'manager' | 'gpu' | 'tuning' | 'lighting' | 'water' | 'system' | 'sponsor'>('overview');
+  useEffect(() => {
+    if (isBldPreview || !('__TAURI_INTERNALS__' in window)) return;
+    let stopped = false;
+    const openManager = async () => {
+      if (!await invoke<boolean>('take_manager_request').catch(() => false) || stopped) return;
+      setActiveTab('manager');
+      setIsExpanded(true);
+      window.dispatchEvent(new Event('openrevo-manager-tab'));
+    };
+    const off = listen('openrevo-inline-manager', () => { void openManager(); });
+    void off.then(openManager).catch(() => {});
+    return () => { stopped = true; void off.then(fn => fn()).catch(() => {}); };
+  }, [isBldPreview]);
   const [openCustomTuning, setOpenCustomTuning] = useState(false);
   const [hardwareState, setHardwareState] = useState<HardwareState>(isBldPreview ? BLD_PREVIEW_STATE : DEFAULT_STATE);
   const [isTauriEnv, setIsTauriEnv] = useState(false);

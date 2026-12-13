@@ -76,7 +76,7 @@ pub fn collect_hardware_state(
         .map(|m| m.channels.values().any(|ch| matches!(ch, crate::hal::declarative::model_manifest::ChannelDef::WmiMailbox { .. })))
         .unwrap_or(false);
     // 1. Nanosecond EC state copy: Immediately drop lock to prevent cross-thread starvation
-    let (power_mode, fan_boost, battery_limit, mut cpu_fan_rpm, mut gpu_fan_rpm, is_mock) = {
+    let (mut power_mode, fan_boost, battery_limit, mut cpu_fan_rpm, mut gpu_fan_rpm, is_mock) = {
         let ec = ec_state.lock();
         (
             ec.get_power_mode(),
@@ -96,10 +96,13 @@ pub fn collect_hardware_state(
     if crate::hal::platform_probe::is_ultrabook() {
         let hal = crate::hal::get_hardware_driver();
         if let Ok((c_rpm, g_rpm)) = hal.read_fan_rpm() {
-            if c_rpm > 0 {
+            if let Some(mode) = crate::hal::xingyao::via_service().then(crate::hal::xingyao::read_mode).and_then(Result::ok) {
+                power_mode = mode;
+            }
+            if c_rpm > 0 || crate::hal::xingyao::via_service() {
                 cpu_fan_rpm = c_rpm;
             }
-            if g_rpm > 0 {
+            if g_rpm > 0 || crate::hal::xingyao::via_service() {
                 gpu_fan_rpm = g_rpm;
             }
             ec_state.lock().update_fan_rpm(c_rpm, g_rpm);

@@ -1,7 +1,6 @@
-//! On-demand Windows maintenance. The manager has its own WebView, never loads extension HTML,
-//! and accepts only server-owned scan/preview item identifiers for writes.
+//! First-party maintenance runs inside the local main panel. The recovery
+//! window has its own two-command builder. Never accept extension windows.
 pub(crate) mod activation;
-pub(crate) mod handoff;
 mod desktop_apps;
 mod inventory;
 pub(crate) mod hardware_overview;
@@ -45,7 +44,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const LABEL: &str = "pc-manager";
 const TOOLBAR: &str = "pc-manager-toolbar";
@@ -61,7 +60,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn is_manager_origin(url: &tauri::Url) -> bool {
+fn local_origin(url: &tauri::Url) -> bool {
     let local = if cfg!(feature = "custom-protocol") {
         matches!(
             (url.scheme(), url.host_str(), url.port()),
@@ -73,10 +72,14 @@ fn is_manager_origin(url: &tauri::Url) -> bool {
             ("http", Some("localhost"), Some(1420))
         )
     };
-    local && url.path() == "/manager.html"
+    local
 }
-fn is_manager_page(url: &tauri::Url) -> bool {
-    is_manager_origin(url) && matches!(url.query(), None | Some("view=hardware"))
+fn is_main_page(url: &tauri::Url) -> bool {
+    local_origin(url) && matches!(url.path(), "/" | "/index.html")
+        && url.query().is_none() && url.fragment().is_none()
+}
+fn is_manager_origin(url: &tauri::Url) -> bool {
+    local_origin(url) && url.path() == "/manager.html"
 }
 fn is_recovery_page(url: &tauri::Url) -> bool {
     is_manager_origin(url) && url.query() == Some("recovery=1")
@@ -108,10 +111,10 @@ fn checked_owner(w: &WebviewWindow, visible: bool) -> Result<usize, String> {
 pub(crate) fn authorize(w: &WebviewWindow, visible: bool) -> Result<usize, String> {
     let recovery = w.state::<super::desktop_session::Session>().recovery.is_some();
     let valid = w.url().ok().is_some_and(|url| {
-        if recovery { is_recovery_page(&url) } else { is_manager_page(&url) }
+        if recovery { is_recovery_page(&url) } else { is_main_page(&url) }
     });
-    if w.label() != LABEL || !valid {
-        return Err("此功能仅在独立的 OpenRevo 管理中心开放".into());
+    if w.label() != (if recovery { LABEL } else { "main" }) || !valid {
+        return Err("此功能仅在 OpenRevo 本机面板开放".into());
     }
     checked_owner(w, visible)
 }
@@ -132,15 +135,16 @@ async fn blocking<T: Send + 'static>(
         .map_err(win::error)?
 }
 
+static INLINE_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn request_inline(app: &tauri::AppHandle) {
+    INLINE_REQUEST.store(true, Ordering::Release);
+    super::window::request_main_window(app, super::window::MainWindowMode::Full);
+    let _ = app.emit_to("main", "openrevo-inline-manager", ());
+}
+
 #[tauri::command]
-pub(crate) async fn open_pc_manager(
-    window: WebviewWindow,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("仅从主窗口打开管理中心".into());
-    }
-    show(&app).await
+pub(crate) fn take_manager_request(window: WebviewWindow) -> bool {
+    window.label() == "main" && INLINE_REQUEST.swap(false, Ordering::AcqRel)
 }
 
 #[tauri::command]
@@ -164,41 +168,13 @@ pub(crate) async fn manager_hardware_service(
     }
     action.validate()?;
     blocking(move || {
-        if !matches!(action, openrevo_hardware::Action::Status {})
+        if !matches!(action, openrevo_hardware::Action::Status {} | openrevo_hardware::Action::Telemetry {})
             && crate::system::config::load_config().use_vendor_bus
         {
             return Err("当前使用厂商控制，请先从完整面板切换到原生控制。".into());
         }
-        openrevo_hardware::request(action)
+        crate::hal::xingyao::exchange(action)
     }).await
-}
-
-#[tauri::command]
-pub(crate) async fn manager_hardware_panel(
-    window: WebviewWindow,
-    app: tauri::AppHandle,
-    session: tauri::State<'_, super::desktop_session::Session>,
-) -> Result<(), String> {
-    let owner = authorize(&window, true)?;
-    if session.hardware {
-        super::window::request_main_window(&app, super::window::MainWindowMode::Preferred);
-        return Ok(());
-    }
-    if maintenance::running() {
-        return Err("Windows 维护仍在进行，暂不切换进程。".into());
-    }
-    let identifier = app.config().identifier.clone();
-    let already_running = blocking(move || {
-        if activation::hardware_already_running(&identifier)? {
-            return Ok(true);
-        }
-        handoff::launch(owner)?;
-        Ok(false)
-    }).await?;
-    if !already_running {
-        app.exit(0);
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -222,7 +198,7 @@ pub(crate) async fn manager_set_quick_control(
     blocking(move || quick_controls::apply(action, hardware)).await
 }
 
-fn standard_webview_directory(app: &tauri::AppHandle, recovery: bool) -> Result<PathBuf, String> {
+pub(crate) fn standard_webview_directory(app: &tauri::AppHandle, recovery: bool) -> Result<PathBuf, String> {
     // This override is an ordinary user's local data setting, not a command or
     // environment override inherited by the elevated hardware runtime.
     let setting = crate::system::config::get_config_dir().join("standard-webview-root.txt");
@@ -257,11 +233,10 @@ pub(crate) enum Landing {
     Management,
 }
 
-pub(crate) async fn show(app: &tauri::AppHandle) -> Result<(), String> {
-    show_at(app, Landing::Management).await
-}
-
-pub(crate) async fn show_at(app: &tauri::AppHandle, landing: Landing) -> Result<(), String> {
+pub(crate) async fn show_recovery(app: &tauri::AppHandle) -> Result<(), String> {
+    if app.state::<super::desktop_session::Session>().recovery.is_none() {
+        return Err("当前不是恢复会话".into());
+    }
     static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _guard = OPEN_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
@@ -270,46 +245,13 @@ pub(crate) async fn show_at(app: &tauri::AppHandle, landing: Landing) -> Result<
     if let Some(w) = app.get_webview_window(LABEL) {
         w.unminimize().map_err(win::error)?;
         w.show().map_err(win::error)?;
-        if app.state::<super::desktop_session::Session>().recovery.is_none() {
-            let route = if landing == Landing::Hardware { "hardware" } else { "health" };
-            w.emit("openrevo-manager-page", route).map_err(win::error)?;
-        }
         return w.set_focus().map_err(win::error);
     }
-    // No opener, no extension runtime, and an isolated WebView2 profile. The extension IPC
-    // bridge can open this window, but it cannot read it or issue its management commands.
-    let session = app.state::<super::desktop_session::Session>();
-    let recovery = session.recovery.is_some();
-    let (url, title, navigation): (&str, &str, fn(&tauri::Url) -> bool) = if recovery {
-        ("manager.html?recovery=1", "OpenRevo 恢复中心", is_recovery_page)
-    } else {
-        let page = if landing == Landing::Hardware { "manager.html?view=hardware" } else { "manager.html" };
-        (page, "OpenRevo 管理中心", is_manager_page)
-    };
-    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
-        .title(title)
-        .inner_size(1140.0, 802.0)
-        .min_inner_size(728.0, 550.0)
-        .center()
-        .incognito(true)
-        .devtools(false)
-        .on_navigation(navigation);
-    if !session.hardware {
-        // Do not reuse the legacy WebView2 environment created by a high
-        // integrity hardware process, even if the config identifier is the same.
-        builder = builder.data_directory(standard_webview_directory(app, recovery)?);
-    }
-    let w = builder.build().map_err(|error| format!("{title}窗口创建失败：{error} ({error:?})"))?;
-    if recovery {
-        return Ok(());
-    }
-    w.on_window_event(|event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            let _ = storage::cancel(None);
-            previews().lock().clear();
-            let _ = crate::system::resources::release_view(true);
-        }
-    });
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("manager.html?recovery=1".into()))
+        .title("OpenRevo 恢复中心").inner_size(760.0, 550.0).center()
+        .incognito(true).devtools(false).on_navigation(is_recovery_page)
+        .data_directory(standard_webview_directory(app, true)?)
+        .build().map_err(win::error)?;
     Ok(())
 }
 
@@ -365,7 +307,8 @@ pub(crate) async fn manager_tools(window: WebviewWindow, app: tauri::AppHandle, 
         ToolAction::OpenToolbar => show_toolbar(&app).await,
         ToolAction::OpenManager => {
             if window.label() == TOOLBAR { window.hide().map_err(win::error)?; }
-            show(&app).await
+            request_inline(&app);
+            Ok(())
         }
         ToolAction::Launch { tool } => {
             let key = match tool {
@@ -882,13 +825,11 @@ mod tests {
             "http://localhost:1420"
         };
         let url = |s: &str| tauri::Url::parse(s).unwrap();
-        assert!(is_manager_page(&url(&format!("{entry}/manager.html"))));
-        assert!(!is_manager_page(&url(&format!("{entry}/index.html"))));
-        assert!(!is_manager_page(&url(&format!(
-            "{entry}/manager.html?window=widget"
-        ))));
-        assert!(!is_manager_page(&url(
-            "http://unrelated.localhost/manager.html"
-        )));
+        assert!(is_main_page(&url(&format!("{entry}/"))));
+        assert!(is_main_page(&url(&format!("{entry}/index.html"))));
+        assert!(!is_main_page(&url(&format!("{entry}/manager.html"))));
+        assert!(!is_main_page(&url(&format!("{entry}/index.html?window=widget"))));
+        assert!(!is_main_page(&url("http://unrelated.localhost/index.html")));
+        assert!(is_recovery_page(&url(&format!("{entry}/manager.html?recovery=1"))));
     }
 }

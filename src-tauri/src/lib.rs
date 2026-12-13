@@ -79,9 +79,7 @@ pub fn run() {
         Mode::Management => desktop_session::run(background),
         Mode::Hardware => {
             use crate::system::manager;
-            let launch = manager::verify_interactive_account().and_then(|()| {
-                manager::handoff::wait_for_parent(&std::env::args_os().skip(1).collect::<Vec<_>>())
-            });
+            let launch = manager::verify_interactive_account();
             if let Err(error) = launch {
                 crate::log_warn!("HARDWARE", "Hardware session not started: {error}");
                 return;
@@ -95,6 +93,7 @@ pub fn run() {
 }
 
 fn run_hardware() {
+    let standard = system::desktop_session::standard_panel();
     let recover_to_foreground = crate::system::window::consume_window_recovery();
     // 0. Disable WebView2 background throttling & renderer suspension for HUD overlay and widgets
     #[cfg(windows)]
@@ -127,16 +126,16 @@ fn run_hardware() {
     });
 
     tauri::Builder::default()
-        .manage(crate::system::desktop_session::Session { hardware: true, recovery: None })
+        .manage(crate::system::desktop_session::Session { hardware: !standard, recovery: None })
         .plugin(single_instance_plugin)
         .invoke_handler(tauri::generate_handler![
             commands::hardware_cmd::get_model_capabilities,
             commands::hardware_cmd::get_hardware_status,
             commands::sysinfo_cmd::get_system_stats,
-            crate::system::manager::open_pc_manager,
+            crate::system::manager::take_manager_request,
             crate::system::manager::manager_session,
             crate::system::manager::hardware_overview::manager_hardware_overview,
-            crate::system::manager::manager_hardware_panel,
+            crate::system::manager::manager_hardware_service,
             crate::system::manager::manager_quick_controls,
             crate::system::manager::manager_set_quick_control,
             crate::system::manager::manager_health,
@@ -404,7 +403,7 @@ fn run_hardware() {
         ])
         .setup(move |app| {
             crate::system::boot_trace::open_primary_boot_log();
-            if let Err(error) = crate::system::manager::activation::listen(app.handle(), true) {
+            if let Err(error) = crate::system::manager::activation::listen(app.handle(), !standard) {
                 crate::log_warn!("STARTUP", "Hardware panel activation not available: {error}");
             }
             crate::system::background_awake::bind(app.handle());
@@ -429,7 +428,7 @@ fn run_hardware() {
 
             // Step 1: Ensure ACPI kernel driver & OEM static capability registry
             crate::system::boot_trace::boot_scope("Step 1: ACPI Driver Readiness", || {
-                if !crate::hal::platform_probe::needs_acpi_kernel_driver() {
+                if standard || !crate::hal::platform_probe::needs_acpi_kernel_driver() {
                     crate::system::boot_trace::boot_log("DRIVER_OK", "Platform uses native WMI/driverless mailbox channel. Bypassing UWACPIDriver.sys.");
                 } else if crate::driver::wmi_ec::is_acpi_driver_available() {
                     crate::system::boot_trace::boot_log("DRIVER_OK", "ACPI Driver (\\\\.\\ACPIDriver) is active and accessible (0ms fast path)");
@@ -513,7 +512,9 @@ fn run_hardware() {
             });
 
             // Step 6.9: Restore user configuration and hardware states from last session immediately
-            crate::system::power::spawn_hardware_state_restore(ec_for_restore);
+            if !standard {
+                crate::system::power::spawn_hardware_state_restore(ec_for_restore);
+            }
 
             // Step 6.10: Build and mount system tray menu and listeners
             let tray = crate::system::tray::build_tray(&app.handle(), ec_for_tray)?;
@@ -549,9 +550,14 @@ fn run_hardware() {
         .expect("error while building OpenRevo application")
         .run(move |app_handle, event| {
             if let tauri::RunEvent::Ready = &event {
-                let configured = crate::system::config::load_config().launch_visible;
+                let background = std::env::args().any(|s| s.eq_ignore_ascii_case("--minimized"));
+                if !background && std::env::args().any(|s| s.eq_ignore_ascii_case("--management")) {
+                    crate::system::manager::request_inline(app_handle);
+                    return;
+                }
+                let configured = !standard && crate::system::config::load_config().launch_visible;
                 if recover_to_foreground || crate::system::window::should_show_on_launch(std::env::args().skip(1), configured) {
-                    crate::system::window::request_main_window(app_handle, crate::system::window::MainWindowMode::Preferred);
+                    crate::system::window::request_main_window(app_handle, if standard { crate::system::window::MainWindowMode::Full } else { crate::system::window::MainWindowMode::Preferred });
                 } else {
                     crate::system::boot_trace::boot_log("UI_DEFER", "Tray startup: main WebView deferred until explicitly opened");
                     crate::system::webview_orchestrator::WebviewOrchestrator::global().allow_secondary_windows();
@@ -574,7 +580,7 @@ fn run_hardware() {
                 let _ = crate::system::display_policy::follow_system();
                 println!("[OpenRevo] Process exiting. Executing clean webview shutdown and hardware safety shutdown...");
                 crate::system::webview_orchestrator::WebviewOrchestrator::global().safe_shutdown_all_subviews();
-                crate::system::tray::safe_hardware_shutdown_on_exit();
+                if !standard { crate::system::tray::safe_hardware_shutdown_on_exit(); }
                 crate::system::plugin_service::shutdown_all_plugin_services();
             }
         });

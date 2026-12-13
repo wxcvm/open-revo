@@ -44,7 +44,7 @@ pub fn execute(action: Action) -> Reply {
     }
     let gate = verify_identity(Some(vault::xingyao::MODEL_ID), &bios);
     match action {
-        Action::Status {} => {}
+        Action::Status {} | Action::Telemetry {} => {}
         Action::Mode { expected, value } => {
             guard(native::read_mode()?, expected)?;
             if value != expected {
@@ -96,6 +96,9 @@ pub fn execute(action: Action) -> Reply {
         Ok(v) => result.fans = Some(v),
         Err(e) => warn("风扇", e),
     }
+    if matches!(action, Action::Telemetry {}) {
+        return Ok(result);
+    }
     let c = p916f_charge::query_state(&gate);
     if let (true, Some(on), Some(a), Some(b)) = (c.available, c.enabled, c.threshold1, c.threshold2)
     {
@@ -108,7 +111,7 @@ pub fn execute(action: Action) -> Reply {
 
 fn confirm(action: Action, s: Snapshot) -> Reply {
     let verified = match action {
-        Action::Status {} => true,
+        Action::Status {} | Action::Telemetry {} => true,
         Action::Mode { value, .. } => s.mode == Some(value),
         Action::Timer { seconds, .. } => s.timer == Some(seconds),
         Action::Charge { limit: 100, .. } => matches!(s.charge, Some((0, _, _))),

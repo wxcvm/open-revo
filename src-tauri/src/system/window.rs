@@ -408,8 +408,12 @@ pub fn request_main_window(app: &AppHandle, mode: MainWindowMode) {
             let _creation = crate::system::webview_orchestrator::WEBVIEW_CREATION.blocking_lock();
             let config = app.config().app.windows.iter().find(|config| config.label == "main")
                 .ok_or_else(|| "Missing main window configuration".to_string())?;
-            WebviewWindowBuilder::from_config(&app, config)
-                .and_then(|builder| builder.build()).map_err(|error| error.to_string())
+            let mut builder = WebviewWindowBuilder::from_config(&app, config).map_err(|e| e.to_string())?;
+            if super::desktop_session::standard_panel() {
+                let root = super::manager::standard_webview_directory(&app, false)?;
+                builder = builder.data_directory(root.join("dashboard"));
+            }
+            builder.build().map_err(|error| error.to_string())
         })();
         match result {
             Ok(window) if native_window_alive(&window) => {

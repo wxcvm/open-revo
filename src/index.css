@@ -4105,3 +4105,53 @@ body,
   .manager-hero { padding-block: 11px 5px; }
   .manager-badge { display: none; }
 }
+
+/* Embedded Windows maintenance, constrained by the existing dashboard viewport. */
+.manager-slot { height: 100%; min-width: 0; }
+.manager-slot[hidden] { display: none; }
+.manager-inline {
+  display: grid; grid-template-columns: 132px minmax(0,1fr); height: 100%;
+  background: transparent; gap: 18px; font-size: 13px; line-height: 1.55;
+}
+.manager-rail { overflow: auto; padding-right: 10px; border-right: 1px solid var(--border-subtle); }
+.manager-rail small { display: block; margin: 16px 8px 5px; color: var(--text-muted); font-size: 11px; letter-spacing: .08em; }
+.manager-rail > div:first-child small { margin-top: 2px; }
+.manager-rail button, .manager-pulse button {
+  color: var(--text-secondary); cursor: pointer; font: inherit; text-align: left;
+  border: 1px solid transparent; border-radius: var(--radius-md); transition: background var(--transition-fast);
+}
+.manager-rail button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px;
+  background: transparent; margin-bottom: 2px; font-size: 12px;
+}
+.manager-rail button:hover, .manager-pulse button:hover { background: var(--surface-card-hover); color: var(--text-primary); }
+.manager-rail button[aria-current] { color: var(--status-info); border-color: var(--border-glow); background: var(--surface-card-active); font-weight: 600; }
+.manager-inline .manager-content { width: 100%; padding: 0 8px 18px 0; margin: 0; }
+.manager-section-title { display: flex; align-items: center; gap: 12px; min-height: 34px; margin-bottom: 12px; }
+.manager-section-title h2 { font-size: 17px; margin: 0 auto 0 0; }
+.manager-section-title small, .manager-pulse small { color: var(--text-muted); }
+.manager-pulse { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin-bottom: 12px; }
+.manager-pulse button { display:grid; grid-template-columns: auto 1fr; align-items:center; gap:4px 7px; padding:13px 16px; background: var(--surface-card); border-color: var(--border-subtle); }
+.manager-pulse svg { color: var(--status-info); }
+.manager-pulse button:nth-child(2) svg { color: var(--status-ok); }
+.manager-pulse button:last-child svg { color: var(--status-warn); }
+.manager-pulse strong, .manager-pulse small { grid-column: 1/-1; }
+.manager-pulse strong { color: var(--text-primary); font-size: 22px; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.manager-inline .manager-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+.manager-inline .manager-card > button, .manager-inline .manager-card > .resource-actions { margin-top: auto; }
+.manager-inline .manager-card progress, .manager-inline .manager-volumes { width: 100%; accent-color: var(--status-info); }
+.manager-inline .manager-card p, .manager-inline .manager-card strong { margin: 0; }
+.manager-inline .manager-card strong { font-size: 16px; }
+.manager-inline .resource-panel { border-radius: var(--radius-lg); background: var(--surface-card); }
+.manager-inline .resource-panel h3 { font-size: 13px; margin: 0; }
+.manager-inline .toggle-btn { font-size: 12px; }
+[data-theme="mono"] .manager-rail button[aria-current] { color: var(--text-primary); border-color: var(--border-highlight); }
+[data-theme="mono"] .manager-pulse button svg { color: var(--text-secondary); }
+@media (max-width: 800px) {
+  .manager-inline { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 8px; }
+  .manager-rail { display:flex; gap: 4px; overflow-x:auto; border-right:0; }
+  .manager-rail small { display: none; }
+  .manager-rail button { white-space: nowrap; }
+  .manager-pulse button { padding:10px; }
+  .manager-pulse strong { font-size: 16px; }
+}
