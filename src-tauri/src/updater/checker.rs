@@ -1,12 +1,11 @@
-// OpenRevo - Auto Updater Checker & Dual-Source Race Engine
+// OpenRevo - Auto Updater Checker
 // Pure ASCII compliant
 
 use std::time::Duration;
 use semver::Version;
 use super::types::{ReleaseManifest, UpdateCheckResult};
 
-pub const DEFAULT_GITHUB_URL: &str = "https://raw.githubusercontent.com/faintonce/open-revo/main/latest.json";
-pub const DEFAULT_GITEE_URL: &str = "https://gitee.com/faintonce/open-revo/raw/master/latest.json";
+pub const DEFAULT_GITHUB_URL: &str = "https://github.com/wxcvm/open-revo/releases/latest/download/latest.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DistributionType {
@@ -97,100 +96,10 @@ fn fetch_single_manifest(url: &str, timeout_ms: u64) -> Result<ReleaseManifest, 
     Err(format!("Network request failed: {}: status code 404", url))
 }
 
-/// Dual-source race and fallback engine using lightweight threads & mpsc channel
-pub fn race_manifest_fetch_sync(
-    preferred_source: Option<&str>,
-) -> Result<(String, ReleaseManifest), String> {
-    // 1. Check local debug mock override (supports both http(s) URL and direct file path)
-    if let Ok(mock_url) = std::env::var("OPENREVO_UPDATE_URL") {
-        let trimmed = mock_url.trim();
-        if !trimmed.is_empty() {
-            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                crate::log_info!("UPDATER", "Using debug mock update URL: {}", trimmed);
-                let manifest = fetch_single_manifest(trimmed, 5000)?;
-                return Ok(("local_mock".to_string(), manifest));
-            } else {
-                let clean_path = trimmed.trim_start_matches("file:///").replace('/', "\\");
-                let path = std::path::PathBuf::from(&clean_path);
-                if path.is_file() {
-                    crate::log_info!("UPDATER", "Using debug mock local file: {:?}", path);
-                    let content = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("Failed to read mock file {:?}: {}", path, e))?;
-                    let manifest: ReleaseManifest = serde_json::from_str(&content)
-                        .map_err(|e| format!("Failed to parse mock JSON: {}", e))?;
-                    return Ok(("local_mock".to_string(), manifest));
-                }
-            }
-        }
-    }
-
-    // 2. User explicit preference
-    if let Some(pref) = preferred_source {
-        match pref.to_lowercase().as_str() {
-            "gitee" => {
-                let m = fetch_single_manifest(DEFAULT_GITEE_URL, 5000)?;
-                return Ok(("gitee".to_string(), m));
-            }
-            "github" => {
-                let m = fetch_single_manifest(DEFAULT_GITHUB_URL, 5000)?;
-                return Ok(("github".to_string(), m));
-            }
-            _ => {}
-        }
-    }
-
-    // 3. Dual-source race: probe both simultaneously with 2000ms threshold
-    crate::log_info!("UPDATER", "Starting dual-source race between Gitee and GitHub via lightweight threads...");
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    let tx_gitee = tx.clone();
-    let tx_github = tx;
-
-    let _ = std::thread::Builder::new()
-        .name("updater-race-gitee".to_string())
-        .spawn(move || {
-            let res = fetch_single_manifest(DEFAULT_GITEE_URL, 2000);
-            let _ = tx_gitee.send(("gitee".to_string(), res));
-        });
-
-    let _ = std::thread::Builder::new()
-        .name("updater-race-github".to_string())
-        .spawn(move || {
-            let res = fetch_single_manifest(DEFAULT_GITHUB_URL, 2000);
-            let _ = tx_github.send(("github".to_string(), res));
-        });
-
-    // Wait for the first responder
-    let first = rx.recv_timeout(Duration::from_millis(2500))
-        .map_err(|_| "Dual-source probe timed out after 2500ms".to_string())?;
-
-    match first.1 {
-        Ok(m) => {
-            crate::log_info!("UPDATER", "{} responded first and succeeded!", first.0);
-            Ok((first.0, m))
-        }
-        Err(first_err) => {
-            let fallback_name = if first.0 == "gitee" { "github" } else { "gitee" };
-            crate::log_warn!("UPDATER", "{} fast probe failed ({}). Awaiting fallback {}...", first.0, first_err, fallback_name);
-            // Wait for the second responder
-            match rx.recv_timeout(Duration::from_millis(3000)) {
-                Ok((second_name, Ok(m))) => {
-                    crate::log_info!("UPDATER", "Fallback {} succeeded!", second_name);
-                    Ok((second_name, m))
-                }
-                Ok((second_name, Err(second_err))) => {
-                    Err(format!("Both sources failed: {} ({}), {} ({})", first.0, first_err, second_name, second_err))
-                }
-                Err(_) => {
-                    // Fallback to a single retry on the alternative with 5000ms
-                    let fallback_url = if first.0 == "gitee" { DEFAULT_GITHUB_URL } else { DEFAULT_GITEE_URL };
-                    crate::log_info!("UPDATER", "Retrying fallback {} with extended 5000ms timeout...", fallback_name);
-                    let m = fetch_single_manifest(fallback_url, 5000)?;
-                    Ok((fallback_name.to_string(), m))
-                }
-            }
-        }
-    }
+/// The fork publishes the manifest with the matching binaries, never on the upstream channel.
+pub fn release_manifest() -> Result<(String, ReleaseManifest), String> {
+    let manifest = fetch_single_manifest(DEFAULT_GITHUB_URL, 15000)?;
+    Ok(("github".to_string(), manifest))
 }
 
 /// Checks whether an update is available based strictly on SemVer
@@ -212,8 +121,8 @@ pub fn evaluate_update(
     remote_v > local_v
 }
 
-fn check_for_updates_sync(preferred_source: Option<&str>) -> Result<UpdateCheckResult, String> {
-    let (chosen_source, manifest) = race_manifest_fetch_sync(preferred_source)?;
+fn check_for_updates_sync(_preferred_source: Option<&str>) -> Result<UpdateCheckResult, String> {
+    let (chosen_source, manifest) = release_manifest()?;
 
     let local_version = env!("CARGO_PKG_VERSION");
     let local_commit = option_env!("OPENREVO_GIT_COMMIT").unwrap_or("");
@@ -236,17 +145,12 @@ fn check_for_updates_sync(preferred_source: Option<&str>) -> Result<UpdateCheckR
             .ok_or_else(|| "No compatible portable asset found in manifest".to_string())?
     };
 
-    // Pick download URL based on chosen source
-    let download_url = if chosen_source == "gitee" && !asset_info.sources.gitee.is_empty() {
-        asset_info.sources.gitee.clone()
-    } else if !asset_info.sources.github.is_empty() {
-        asset_info.sources.github.clone()
-    } else if let Ok(mock_url) = std::env::var("OPENREVO_UPDATE_URL") {
-        let base = mock_url.rsplit_once('/').map(|(b, _)| b).unwrap_or("http://127.0.0.1:8080");
-        format!("{}/{}", base, asset_info.filename)
-    } else {
-        asset_info.sources.gitee.clone()
-    };
+    let download_url = asset_info.sources.github.clone();
+    let expected = format!("https://github.com/wxcvm/open-revo/releases/download/v{}/{}", manifest.version, asset_info.filename);
+    if download_url != expected || asset_info.filename.contains(['/', '\\']) || asset_info.filename.contains("..") ||
+        asset_info.sha256.len() != 64 || !asset_info.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Unexpected release asset or checksum".into());
+    }
 
     let display_ver = if !manifest.display_version.is_empty() {
         manifest.display_version.clone()

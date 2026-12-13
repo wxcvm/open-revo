@@ -2437,10 +2437,11 @@ dependencies = [
 
 [[package]]
 name = "open-revo"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "libloading 0.8.9",
  "openrevo-core",
+ "openrevo-hardware",
  "parking_lot",
  "rhai",
  "semver",
@@ -2458,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "openrevo-core"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "libloading 0.8.9",
  "parking_lot",
@@ -2470,6 +2471,18 @@ dependencies = [
  "tokio",
  "ureq",
  "windows 0.58.0",
+]
+
+[[package]]
+name = "openrevo-hardware"
+version = "0.10.0"
+dependencies = [
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "windows 0.58.0",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

@@ -3,9 +3,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": { "target/release/openrevo-hardware.exe": "openrevo-hardware.exe" },
     "windows": {
       "nsis": {
-        "installMode": "perMachine"
+        "installMode": "perMachine",
+        "installerHooks": "installer/hooks.nsh"
       }
     }
   }

@@ -36,6 +36,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       const standby = { reason_code: 1, entered: true, disconnected: true, on_ac: false,
         sleep_us: 266729578, screen_off_us: 290145, scenario: 104, boot: 12 };
       window.calls = [];
+      const hardware = { mode: 2, timer: 600, fans: [0, 2510], charge: [1, 80, 100], warnings: [] };
       const status = (kind, state) => ({ id: kind === 'cleanup' ? 45 : 43, kind, state,
         scope: kind === 'cleanup' ? '当前用户' : 'D:\\scratch', volume: drive, total: [1, 1, 2, 1], notes: [],
         duplicates_requested: !!target?.verify_duplicates,
@@ -50,6 +51,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         switch (cmd) {
           case 'manager_session': return { hardware: false,
             recovery: location.search === '?recovery=1' ? '现有 OpenRevo 会话（PID 1234）未能打开窗口。' : null };
+          case 'manager_hardware_service': {
+            const a = args.action;
+            if (a.op === 'mode') hardware.mode = a.value;
+            if (a.op === 'timer') hardware.timer = a.seconds;
+            if (a.op === 'charge') throw '硬件状态已变化，请刷新后重试';
+            return { ...hardware };
+          }
           case 'manager_hardware_panel': throw '已取消 Windows 管理员确认，管理中心保持打开。';
           case 'manager_quick_controls': return quick();
           case 'manager_set_quick_control': {
@@ -153,6 +161,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await overview.getByText('43%', { exact: true }).waitFor();
     await overview.getByText('未取得', { exact: true }).waitFor();
     await overview.getByText('0%', { exact: true }).waitFor();
+    const hw = p.getByRole('region', { name: '日常硬件控制' });
+    await hw.getByText(/风扇 1：0 RPM/).waitFor();
+    await hw.getByRole('button', { name: '性能' }).click();
+    await hw.getByRole('button', { name: '性能', pressed: true }).waitFor();
+    await hw.getByLabel('背光延时').selectOption('0');
+    await hw.getByRole('button', { name: '应用延时' }).click();
+    await hw.getByLabel('充电上限').selectOption('100');
+    await hw.getByRole('button', { name: '应用充电上限' }).click();
+    await hw.getByText(/硬件状态已变化/).waitFor();
+    assert.equal(await hw.getByLabel('充电上限').count(), 0);
+    await hw.getByRole('button', { name: '刷新硬件读数' }).click();
+    await hw.getByText(/当前：80%/).waitFor();
+    assert.deepEqual(await p.evaluate(() => window.calls.filter(([c]) => c === 'manager_hardware_service').map(([, a]) => a.action)),
+      [{ op: 'status' }, { op: 'mode', expected: 2, value: 3 }, { op: 'timer', expected: 600, seconds: 0 },
+        { op: 'charge', enabled: 1, first: 80, second: 100, limit: 100 }, { op: 'status' }]);
     assert.equal(await p.evaluate(() => window.calls.some(([name]) => name === 'manager_hardware_panel')), false);
     await p.getByRole('button', { name: '电脑体检', exact: true }).click();
     await p.getByRole('heading', { name: '管理中心', exact: true }).waitFor();

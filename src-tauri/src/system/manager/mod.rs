@@ -153,6 +153,27 @@ pub(crate) fn manager_session(
 }
 
 #[tauri::command]
+pub(crate) async fn manager_hardware_service(
+    window: WebviewWindow,
+    action: openrevo_hardware::Action,
+) -> openrevo_hardware::Reply {
+    authorize(&window, true)?;
+    let session = window.state::<super::desktop_session::Session>();
+    if session.hardware || session.recovery.is_some() {
+        return Err("仅在标准硬件面板中提供服务控制".into());
+    }
+    action.validate()?;
+    blocking(move || {
+        if !matches!(action, openrevo_hardware::Action::Status {})
+            && crate::system::config::load_config().use_vendor_bus
+        {
+            return Err("当前使用厂商控制，请先从完整面板切换到原生控制。".into());
+        }
+        openrevo_hardware::request(action)
+    }).await
+}
+
+#[tauri::command]
 pub(crate) async fn manager_hardware_panel(
     window: WebviewWindow,
     app: tauri::AppHandle,

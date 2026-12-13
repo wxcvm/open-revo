@@ -1,3 +1,5 @@
+> **wxcvm 分支 · Windows x64**：[下载最新版](https://github.com/wxcvm/open-revo/releases/latest) · [硬件服务与管理中心说明](docs/management-center.md)。使用 x64-Setup.exe 安装日常硬件控制服务；便携版不含服务。下方为原项目介绍，分支的下载、更新与机型支持范围以上述链接为准。
+
 # OpenRevo (开源机械革命 / 同方笔记本控制中心与微内核硬件基座)
 
 <div align="center">

@@ -34,11 +34,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
+          version: 10.28.0
           run_install: false
 
       - name: Setup Rust Toolchain
@@ -54,82 +55,56 @@ jobs:
       - name: Install Frontend Dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify Hardware Vault Gatekeeper
+      - name: Verify Hardware Vault
         shell: pwsh
-        run: |
-          if (Test-Path "./scripts/check_vault_leaks.ps1") {
-              Write-Host "[*] Running Vault Leak Gatekeeper..." -ForegroundColor Cyan
-              & ./scripts/check_vault_leaks.ps1
-          } else {
-              Write-Host "[*] Vault leak script not present in repository checkout, skipping check." -ForegroundColor Yellow
-          }
+        run: ./scripts/check_vault_leaks.ps1
 
-      - name: Build Standalone Executable
-        run: pnpm tauri build --no-bundle
+      - name: Check service and desktop boundaries
+        run: |
+          node --test tools/management-session.test.cjs tools/native-capability-regression.test.cjs tools/telemetry-trace.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -p openrevo-hardware
 
       - name: Build NSIS Installer
         run: pnpm tauri:installer
 
-      # ------------------------------------------------------------------------
-      # [Open Source Code Signing Hook - Reserved for SignPath / Trusted Signing]
-      # When approved for free open source signing, insert the signing action here:
-      # - name: Sign Executable & Installer
-      #   uses: signpath/github-action-submit-signing-request@v1
-      #   with:
-      #     api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-      #     ...
-      # ------------------------------------------------------------------------
-
-      - name: Prepare Artifacts & Calculate Hashes
+      - name: Verify packaged binaries and create update manifest
         id: prepare_artifacts
+        run: node tools/package-release.mjs
+
+      - name: Test service installation and uninstallation on clean runner
         shell: pwsh
         run: |
-          $ver = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v$ver-dev" }
-          Write-Host "Target Version: $ver | Tag: $tag" -ForegroundColor Green
-
-          $distDir = "dist_artifacts"
-          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-
-          # 1. Standalone Exe
-          $srcExe = "src-tauri/target/release/open-revo.exe"
-          $destExe = "$distDir/open-revo.exe"
-          Copy-Item -LiteralPath $srcExe -Destination $destExe -Force
-
-          # 2. Portable 7z Archive
-          $portableName = "OpenRevo-${tag}-portable.7z"
-          $dest7z = "$distDir/$portableName"
-          & 7z a -t7z -mx=9 "$dest7z" "$destExe"
-
-          # 3. NSIS Installer
-          $nsisSourceDir = "src-tauri/target/release/bundle/nsis"
-          $matchedNsis = Get-ChildItem -Path $nsisSourceDir -Filter "*.exe" | Select-Object -First 1
-          if ($matchedNsis) {
-              $installerName = "OpenRevo-${tag}-x64-Setup.exe"
-              $destInstaller = "$distDir/$installerName"
-              Copy-Item -LiteralPath $matchedNsis.FullName -Destination $destInstaller -Force
-              Write-Host "Found NSIS Installer: $installerName" -ForegroundColor Cyan
+          $root = Join-Path $env:ProgramFiles 'OpenRevo'
+          if ((Test-Path -LiteralPath $root) -or (Get-Service OpenRevoHardware -ErrorAction SilentlyContinue)) {
+            throw 'Smoke test requires a clean runner'
           }
-
-          # 4. Generate SHA256 Checksums
-          $checksumFile = "$distDir/checksums.txt"
-          Get-ChildItem -Path $distDir -Filter "*.*" | Where-Object { $_.Name -ne "checksums.txt" } | ForEach-Object {
-              $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
-              "$hash  $($_.Name)" | Out-File -FilePath $checksumFile -Append -Encoding ascii
+          $setup = Get-ChildItem -LiteralPath '${{ steps.prepare_artifacts.outputs.folder }}' -Filter '*-Setup.exe'
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
+          if ($process.ExitCode) { throw "Setup failed: $($process.ExitCode)" }
+          $svc = Get-Service OpenRevoHardware
+          try { $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) } finally { $svc.Dispose() }
+          if ((Get-FileHash (Join-Path $root 'open-revo.exe')).Hash -ne '${{ steps.prepare_artifacts.outputs.app_hash }}') {
+            throw 'Installed app does not match NSIS payload'
           }
-
-          Write-Host "=== Artifacts Prepared ===" -ForegroundColor Green
-          Get-Content $checksumFile
-
-          # Set output for subsequent steps
-          echo "tag_name=$tag" >> $env:GITHUB_OUTPUT
-          echo "app_version=$ver" >> $env:GITHUB_OUTPUT
+          if ((Get-FileHash (Join-Path $root 'openrevo-hardware.exe')).Hash -ne '${{ steps.prepare_artifacts.outputs.service_hash }}') {
+            throw 'Installed service does not match NSIS payload'
+          }
+          $process = Start-Process -FilePath (Join-Path $root 'uninstall.exe') -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
+          if ($process.ExitCode) { throw "Uninstall failed: $($process.ExitCode)" }
+          for ($i = 0; $i -lt 60; $i++) {
+            $svc = Get-Service OpenRevoHardware -ErrorAction SilentlyContinue
+            if (!$svc) { break }
+            $svc.Dispose()
+            Start-Sleep -Seconds 1
+          }
+          if (Get-Service OpenRevoHardware -ErrorAction SilentlyContinue) { throw 'Service still installed' }
 
       - name: Upload Build Artifacts (Workflow Storage)
         uses: actions/upload-artifact@v4
         with:
           name: open-revo-artifacts-${{ steps.prepare_artifacts.outputs.tag_name }}
-          path: dist_artifacts/*
+          path: ${{ steps.prepare_artifacts.outputs.folder }}/*
           if-no-files-found: error
 
       - name: Publish GitHub Release (Tag / Dispatch)
@@ -140,5 +115,6 @@ jobs:
           tag_name: ${{ steps.prepare_artifacts.outputs.tag_name }}
           draft: ${{ github.event.inputs.draft == 'true' }}
           prerelease: ${{ github.event.inputs.prerelease == 'true' }}
-          files: dist_artifacts/*
-          generate_release_notes: true
+          files: ${{ steps.prepare_artifacts.outputs.folder }}/*
+          body_path: docs/release-notes.md
+          fail_on_unmatched_files: true

@@ -1,5 +1,5 @@
-//! Standard-user Windows management runtime. Its builder never registers hardware,
-//! extension, updater, or task-registration commands.
+//! Standard-user Windows management runtime. Hardware requests go through the
+//! fixed service protocol, not the raw hardware, extension, or updater handlers.
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -174,6 +174,7 @@ pub(crate) fn run(background: bool) {
         .invoke_handler(tauri::generate_handler![
             manager::manager_session,
             manager::hardware_overview::manager_hardware_overview,
+            manager::manager_hardware_service,
             manager::manager_hardware_panel,
             manager::manager_quick_controls,
             manager::manager_set_quick_control,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, AppWindow, ClipboardList, Cpu, Gauge, HardDrive, History, ListStart, Network, Shield, ShieldCheck, Wrench, Zap } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { HardwareControls } from './HardwareControls';
 import { HardwareOverview } from './HardwareOverview';
 import { ResourceOverview } from '../monitor/ResourceOverview';
 import { bytes, bps, percent } from '../monitor/ResourceChart';
@@ -483,7 +484,7 @@ export function ManagerApp() {
           onClick={() => void openHardware()}><Cpu size={17} /> {openingHardware ? '等待 Windows 确认…' :
             session.data?.hardware ? '返回完整硬件面板' : '打开完整硬件调校'}</button>
         {session.data?.hardware === false && <small>{scanActive || preview || busy ? '先完成或取消本次维护' :
-          '风扇、充电、CPU／GPU · Windows 会请求管理员确认；切换结束本次保活'}</small>}
+          '高级调校与扩展 · Windows 会请求管理员确认；切换结束本次保活'}</small>}
         {(hardwareError || session.error) && <small className="manager-error" role="alert">{hardwareError || session.error}</small>}
       </section>
     </header>
@@ -495,7 +496,7 @@ export function ManagerApp() {
       {error && <p className="manager-error" role="alert">{error}</p>}
       {notice && <p className="manager-notice" role="status">{notice}</p>}
       {last && page !== 'receipts' && <ReceiptView receipt={last} compact />}
-      {page === 'hardware' && <div className="manager-stack"><HardwareOverview /><SessionControls session={session} /><QuickControls /></div>}
+      {page === 'hardware' && <div className="manager-stack"><HardwareOverview />{session.data?.hardware === false && <HardwareControls />}<SessionControls session={session} /><QuickControls /></div>}
       {page === 'health' && <><div className="manager-top-action"><button className="toggle-btn" disabled={health.loading}
         onClick={() => setHealthGeneration(n => n + 1)}>刷新体检</button></div>
         <div className="manager-stack">

@@ -40,7 +40,7 @@ export function HardwareOverview() {
   return <section className="manager-stack" aria-label="硬件状态总览">
     <section className="resource-panel manager-heading">
       <h2>硬件状态总览</h2>
-      <p>Windows 实时读数 · 普通权限查看。风扇、充电阈值和功耗调校保留在完整硬件面板。</p>
+      <p>Windows 实时读数 · 普通权限查看。安装版的日常控制在下方，完整调校单独授权。</p>
       {error ? <p role="alert" className="manager-error">硬件状态读取失败：{error}</p> :
         !data && <p role="status">正在读入首个采样…</p>}
     </section>

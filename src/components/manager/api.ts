@@ -124,7 +124,21 @@ export type SmartStatus = {
   last: { at_ms: number; state: string; observed: number; moved: number; skipped: number; limited: boolean; detail: string | null } | null;
 };
 
+export type HardwareAction =
+  | { op: 'status' }
+  | { op: 'mode'; expected: number; value: number }
+  | { op: 'timer'; expected: number; seconds: number }
+  | { op: 'charge'; enabled: number; first: number; second: number; limit: number };
+export type HardwareReadback = {
+  mode: number | null;
+  timer: number | null;
+  fans: [number, number] | null;
+  charge: [number, number, number] | null;
+  warnings: string[];
+};
+
 export const manager = {
+  service: (action: HardwareAction) => invoke<HardwareReadback>('manager_hardware_service', { action }),
   hardwareOverview: () => invoke<HardwareSummary>('manager_hardware_overview'),
   session: () => invoke<Session>('manager_session'),
   hardwarePanel: () => invoke<void>('manager_hardware_panel'),

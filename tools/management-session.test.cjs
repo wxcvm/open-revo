@@ -18,7 +18,12 @@ test('the opt-in installer uses Program Files without changing the app manifest'
   assert.equal(base.bundle.active, false);
   assert.equal(setup.bundle.active, true);
   assert.deepEqual(setup.bundle.targets, ['nsis']);
-  assert.deepEqual(setup.bundle.windows.nsis, { installMode: 'perMachine' });
+  assert.deepEqual(setup.bundle.windows.nsis, { installMode: 'perMachine', installerHooks: 'installer/hooks.nsh' });
+  assert.equal(setup.bundle.resources['target/release/openrevo-hardware.exe'], 'openrevo-hardware.exe');
+  const hooks = read('src-tauri/installer/hooks.nsh');
+  assert.match(hooks, /NSIS_HOOK_PREUNINSTALL\s+!insertmacro RemoveHardwareService/);
+  assert.match(hooks, /NSIS_HOOK_POSTINSTALL\s+!insertmacro CheckProtectedDirectory/);
+  assert.match(hooks, /create OpenRevoHardware type= own start= auto/);
   assert.match(read('.github/workflows/release.yml'), /run: pnpm tauri:installer/);
   const cargo = read('src-tauri/Cargo.toml').replace(/\r\n/g, '\n');
   assert.match(cargo, /^autobins = false$/m);
@@ -62,6 +67,7 @@ test('the standard-user entry registers no firmware, extension, or startup mutat
   const standard = read('src-tauri/src/system/desktop_session.rs');
   const handlers = standard.slice(standard.indexOf('.invoke_handler('), standard.indexOf('.setup('));
   assert.match(handlers, /manager::manager_session/);
+  assert.match(handlers, /manager::manager_hardware_service/);
   assert.match(handlers, /manager::manager_hardware_panel/);
   assert.match(handlers, /hardware_overview::manager_hardware_overview/);
   assert.match(handlers, /manager::manager_set_quick_control/);

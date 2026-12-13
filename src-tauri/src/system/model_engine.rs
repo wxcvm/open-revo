@@ -1203,11 +1203,26 @@ mod tests {
         assert_eq!(ptl.max_db, 25);
     }
 
+    // Synthetic CPU/GPU labels do not override the actual board's declared envelope.
+    fn check_power(profile: &ModelProfile) {
+        let specs = profile.factory_specs.as_ref().unwrap();
+        assert_eq!(profile.pl1_default, specs.balanced.pl1);
+        if let Some(watts) = crate::hal::declarative::load_matched_manifest()
+            .and_then(|m| m.capabilities.power_mode_watts)
+        {
+            assert_eq!(specs.office.pl1, watts.get("office").copied().unwrap_or(45) as u16);
+            assert_eq!(specs.balanced.pl1, watts.get("balance").copied().unwrap_or(65) as u16);
+            assert_eq!(specs.turbo.pl1, watts.get("turbo").copied().unwrap_or(95) as u16);
+        } else {
+            assert!(specs.office.pl1 > 0 && specs.balanced.pl1 > 0 && specs.turbo.pl1 > 0);
+        }
+    }
+
     #[test]
     fn test_synthesize_hardware_profile_truth_baseline() {
         let profile_5060 = synthesize_hardware_profile("Intel(R) Core(TM) Ultra 7 356H", "NVIDIA GeForce RTX 5060 Laptop GPU");
         // Offline / mock environment without live VBIOS telemetry returns safe baseline, never fabricates parameters from model string!
-        assert!(profile_5060.pl1_default >= 45);
+        check_power(&profile_5060);
         assert_eq!(profile_5060.model_id, "DECLARATIVE_HARDWARE_PROFILE");
 
         let profile_hx = synthesize_hardware_profile("Intel Core i9-14900HX", "NVIDIA GeForce RTX 4090 Laptop GPU");
@@ -1231,10 +1246,8 @@ mod tests {
         assert!(profile_hx.factory_specs.is_some());
         // User presets must be None by default, strictly honoring the Zero-Override rule!
         assert!(profile_hx.presets.is_none());
+        check_power(&profile_hx);
         let specs = profile_hx.factory_specs.unwrap();
-        assert!(specs.office.pl1 >= 30);
-        assert!(specs.balanced.pl1 >= 45);
-        assert!(specs.turbo.pl1 >= 65);
         assert!(specs.base_tgp == 0 || specs.base_tgp >= 50);
         assert!(specs.max_db == 0 || specs.max_db <= 35);
     }
@@ -1242,6 +1255,9 @@ mod tests {
     #[test]
     fn test_sync_preserves_user_alias_and_presets() {
         let mut profiles = get_builtin_profiles();
+        // The first built-in template need not be the host. Edit the selected profile.
+        sync_active_machine_profile(&mut profiles);
+        let active = profiles[0].model_id.clone();
         profiles[0].alias = "🎮耀妹16熟了，就喊你来🚀".to_string();
         profiles[0].presets = Some(ModelPresets {
             office: PowerPreset { pl1: 30, pl2: 35, pl4: 60, temp_offset: 20 },
@@ -1251,6 +1267,7 @@ mod tests {
 
         sync_active_machine_profile(&mut profiles);
 
+        assert_eq!(profiles[0].model_id, active);
         assert_eq!(profiles[0].alias, "🎮耀妹16熟了，就喊你来🚀");
         assert!(profiles[0].mine);
         let presets = profiles[0].presets.as_ref().unwrap();
@@ -1326,7 +1343,12 @@ mod tests {
         assert!(profile.takeover.is_some(), "TakeoverContract must be assembled");
 
         let mux = profile.gpu_mux.as_ref().unwrap();
-        assert!(!mux.modes_supported.is_empty());
+        let caps = crate::driver::uefi_nvram::probe_gpu_capabilities();
+        let expected: Vec<_> = [(caps.supports_hybrid, "dynamic"), (caps.supports_dgpu, "discrete"),
+            (caps.supports_igpu_only, "integrated")].into_iter()
+            .filter_map(|(supported, name)| supported.then_some(name)).collect();
+        assert_eq!(mux.modes_supported, expected);
+        assert_eq!(mux.forbid_igpu_only, !caps.supports_igpu_only);
 
         let bus = profile.bus.as_ref().unwrap();
         assert!(!bus.bus_type.is_empty());
@@ -1345,7 +1367,7 @@ mod tests {
         );
 
         assert_eq!(reconstructed.model_id, "UNKNOWN_CUSTOM_CHASSIS");
-        assert!(reconstructed.pl1_default >= 45);
+        check_power(&reconstructed);
         assert!(reconstructed.factory_specs.is_some());
         assert!(reconstructed.is_inferred);
         assert_eq!(reconstructed.sovereignty_version, "2.0");

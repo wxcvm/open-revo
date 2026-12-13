@@ -1,7 +1,7 @@
 {
   "name": "open-revo-ui",
   "private": true,
-  "version": "0.9.3",
+  "version": "0.10.0",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -14,7 +14,7 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --no-bundle",
-    "tauri:installer": "tauri build --config src-tauri/tauri.installer.conf.json --bundles nsis"
+    "tauri:installer": "cargo build --locked --release --manifest-path src-tauri/Cargo.toml -p openrevo-hardware --bin openrevo-hardware && tauri build --config src-tauri/tauri.installer.conf.json --bundles nsis"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

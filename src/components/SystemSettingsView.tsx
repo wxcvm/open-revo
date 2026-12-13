@@ -766,7 +766,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 </RevBadge>
               </div>
               <div className="sys-row-desc">
-                支持 GitHub 官方与国内 Gitee 镜像智能双源竞速拉取；适配安装版与绿色便携版
+                从 wxcvm/open-revo 的 GitHub 发布页检查更新，自动区分安装版与便携版
               </div>
             </div>
             <div className="sys-row-controls">
@@ -774,7 +774,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 onClick={() => handleCheckForUpdates(false)}
                 disabled={checkingUpdate}
                 className={`toggle-btn ${checkingUpdate ? 'active-indigo' : ''}`}
-                title="立即并发向 GitHub 与 Gitee 查询是否有新版本发布"
+                title="检查此分支的 GitHub 发布版本"
               >
                 <RefreshCw size={12} className={checkingUpdate ? 'spin-icon' : ''} />
                 <span>{checkingUpdate ? '正在检测...' : '检查更新'}</span>
@@ -1237,7 +1237,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   发现新版本 {updateResult.display_version || updateResult.latest_version}
                 </div>
                 <div className="sys-modal-subtitle">
-                  测速首选: {updateResult.chosen_source === 'gitee' ? 'Gitee 国内镜像加速' : updateResult.chosen_source === 'local_mock' ? '本地测试模拟' : 'GitHub 官方源'} · 分发形态: {updateResult.asset_type === 'installer' ? '安装包覆盖升级' : '绿色版脱壳热更'}
+                  更新源: GitHub · wxcvm/open-revo · 分发形态: {updateResult.asset_type === 'installer' ? '安装包覆盖升级' : '绿色版脱壳热更'}
                 </div>
               </div>
             </div>
