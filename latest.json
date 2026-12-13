@@ -1,38 +1,35 @@
 {
-    "version":  "0.9.3",
-    "commit":  "5cd38b1",
-    "tag":  "0.9.3",
-    "display_version":  "v0.9.3",
-    "build_timestamp":  1792912806,
-    "pub_date":  "2026-10-25T07:20:06Z",
-    "notes":  "Automated release build for OpenRevo v0.9.3",
-    "assets":  {
-                   "binary_only":  {
-                                       "filename":  "open-revo.exe",
-                                       "size":  10078720,
-                                       "sha256":  "6b7e66bdd7175cb32464c97623f1c459662bb1215d6307ced3dcdb440d5717ee",
-                                       "sources":  {
-                                                       "github":  "https://github.com/faintonce/open-revo/releases/download/0.9.3/open-revo.exe",
-                                                       "gitee":  "https://gitee.com/faintonce/open-revo/releases/download/0.9.3/open-revo.exe"
-                                                   }
-                                   },
-                   "portable":  {
-                                    "filename":  "OpenRevo-v0.9.3-portable.7z",
-                                    "size":  2915173,
-                                    "sha256":  "968b3e7ec38c9ff9d2853c2005da7890b92d2aaa92f7011c740984c261e8100b",
-                                    "sources":  {
-                                                    "github":  "https://github.com/faintonce/open-revo/releases/download/0.9.3/OpenRevo-v0.9.3-portable.7z",
-                                                    "gitee":  "https://gitee.com/faintonce/open-revo/releases/download/0.9.3/OpenRevo-v0.9.3-portable.7z"
-                                                }
-                                },
-                   "installer":  {
-                                     "filename":  "OpenRevo-v0.9.3-x64-Setup.exe",
-                                     "size":  3377915,
-                                     "sha256":  "f6d0efa033ad9cd065efb533b8294b63ad1b2997239f39c7d2942f65996a722c",
-                                     "sources":  {
-                                                     "github":  "https://github.com/faintonce/open-revo/releases/download/0.9.3/OpenRevo-v0.9.3-x64-Setup.exe",
-                                                     "gitee":  "https://gitee.com/faintonce/open-revo/releases/download/0.9.3/OpenRevo-v0.9.3-x64-Setup.exe"
-                                                 }
-                                 }
-               }
+  "version": "0.10.0",
+  "commit": "46965029b8cb21de559af94b4bd158f50d3bdb91",
+  "tag": "v0.10.0",
+  "display_version": "v0.10.0",
+  "pub_date": "2026-12-13T06:23:06.181Z",
+  "build_timestamp": 1797142986,
+  "notes": "## OpenRevo 0.10.0 · Windows x64\n\n- **全机安装版**：使用默认 Program Files 目录，Windows 确认安装后，普通权限硬件面板可直接调用独立服务。日常切换均衡／性能、设置键盘背光延时和充电上限无需逐次提升权限，可刷新双风扇转速。限 MECHREVO XINGYAO Series-P916F-STX、BIOS 1.15。\n- **充电上限**：仅复用系统中已经可用的对应设备，不安装内核驱动。设备不可用时单独说明，不影响其他读数。关闭上限会清除原阈值。所有设置按硬件回读确认，状态变化后先刷新再操作。\n- **其他机器与便携版**：仍可普通权限查看资源和管理 Windows。便携版不注册服务。完整管理员面板保持独立，仍需 Windows 确认。此次未增加风扇强冷或自定义曲线写入。\n- **更新**：本分支的更新清单和下载文件统一来自 wxcvm/open-revo 的同一 GitHub Release。升级前从托盘退出旧版本；首次从旧版升级请下载 x64-Setup.exe，保留已有便携目录。\n- 安装版卸载时移除服务。发布文件附 SHA-256 校验，未进行代码签名。\r\n",
+  "assets": {
+    "binary_only": {
+      "filename": "open-revo.exe",
+      "size": 7986176,
+      "sha256": "74dea97d2afaa4ac9fc8e9f2e0e4a0a0f4d53017ca0a54b0e9206ae721e3e608",
+      "sources": {
+        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.0/open-revo.exe"
+      }
+    },
+    "installer": {
+      "filename": "OpenRevo-v0.10.0-x64-Setup.exe",
+      "size": 3117819,
+      "sha256": "d2c6bbff1a90b440f0fedddee27acc29e2065028913eba5aec6f65a6af2705c9",
+      "sources": {
+        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.0/OpenRevo-v0.10.0-x64-Setup.exe"
+      }
+    },
+    "portable": {
+      "filename": "OpenRevo-v0.10.0-portable.7z",
+      "size": 2623682,
+      "sha256": "9bb2476c2ec250375a13652e7cf9f9436e90aa48d328c8e1e6768ece706764f3",
+      "sources": {
+        "github": "https://github.com/wxcvm/open-revo/releases/download/v0.10.0/OpenRevo-v0.10.0-portable.7z"
+      }
+    }
+  }
 }
