@@ -6,6 +6,11 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      candidate_sha256:
+        description: 'Optional: verify the exact x64 installer already uploaded to the matching draft release'
+        required: false
+        type: string
+        default: ''
       draft:
         description: 'Publish as draft release'
         required: false
@@ -24,6 +29,7 @@ jobs:
   build-windows:
     name: Build & Package Windows (x64)
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout Repository
@@ -66,11 +72,34 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml -p openrevo-hardware
 
       - name: Build NSIS Installer
+        if: inputs.candidate_sha256 == ''
         run: pnpm tauri:installer
 
       - name: Verify packaged binaries and create update manifest
         id: prepare_artifacts
-        run: node tools/package-release.mjs
+        shell: pwsh
+        env:
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (!$env:CANDIDATE_SHA256) {
+            node tools/package-release.mjs
+            exit $LASTEXITCODE
+          }
+          if ($env:CANDIDATE_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid candidate digest' }
+          $tag = 'v' + (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $name = "OpenRevo-$tag-x64-Setup.exe"
+          $folder = Join-Path $env:RUNNER_TEMP 'OpenRevoCandidate'
+          gh release download $tag -R $env:GITHUB_REPOSITORY -D $folder -p $name
+          if ($LASTEXITCODE) { throw 'Candidate unavailable' }
+          $file = Join-Path $folder $name
+          if ((Get-FileHash $file).Hash -ne $env:CANDIDATE_SHA256) { throw 'Candidate digest mismatch' }
+          "folder=$folder" >> $env:GITHUB_OUTPUT
+          "tag_name=$tag" >> $env:GITHUB_OUTPUT
+          & 7z x -y "-o$folder" $file open-revo.exe openrevo-hardware.exe
+          if ($LASTEXITCODE) { throw 'Invalid installer' }
+          "app_hash=$((Get-FileHash (Join-Path $folder 'open-revo.exe')).Hash)" >> $env:GITHUB_OUTPUT
+          "service_hash=$((Get-FileHash (Join-Path $folder 'openrevo-hardware.exe')).Hash)" >> $env:GITHUB_OUTPUT
 
       - name: Test service installation and uninstallation on clean runner
         shell: pwsh
@@ -101,6 +130,7 @@ jobs:
           if (Get-Service OpenRevoHardware -ErrorAction SilentlyContinue) { throw 'Service still installed' }
 
       - name: Upload Build Artifacts (Workflow Storage)
+        if: inputs.candidate_sha256 == ''
         uses: actions/upload-artifact@v4
         with:
           name: open-revo-artifacts-${{ steps.prepare_artifacts.outputs.tag_name }}
@@ -109,7 +139,7 @@ jobs:
 
       - name: Publish GitHub Release (Tag / Dispatch)
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.draft == 'true'
+        if: inputs.candidate_sha256 == '' && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.draft == 'true')
         with:
           name: OpenRevo ${{ steps.prepare_artifacts.outputs.tag_name }}
           tag_name: ${{ steps.prepare_artifacts.outputs.tag_name }}
