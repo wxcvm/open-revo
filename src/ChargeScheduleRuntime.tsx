@@ -66,7 +66,7 @@ export function acquireManualCharge(): (() => void) | null {
 
 const hints: Record<string, string> = {
   'off': '已关闭', 'waiting': '等待下一个充电时段',
-  'waiting-ac': '未确认接通电源，等待重试', 'unavailable': '未取得受支持的充电状态，未写入',
+  'waiting-ac': '未确认接通电源或安装版充电服务，未写入', 'unavailable': '未取得受支持的充电状态，未写入',
   'allowing-full': '已解除充电上限，正在允许满充；不代表已达到 100%',
   'already-full-enabled': '硬件已允许满充，计划未改动旧设置',
   'restored': '已回读确认恢复原上限', 'external-change': '检测到外部改动，未覆盖设置',

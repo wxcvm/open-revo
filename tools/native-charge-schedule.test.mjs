@@ -112,3 +112,52 @@ test('a delayed health check cannot start full charge after the window closes', 
   assert.equal(await tickChargeSchedule(at(22,5,59),r.io),'changed');
   assert.deepEqual(r.writes,[]);
 });
+
+test('verified lease survives close/relaunch and restores the exact persisted cap', async () => {
+  const opening=rig();
+  opening.setState({ threshold1:67 });
+  assert.equal(await tickChargeSchedule(at(24,22,8),opening.io),'allowing-full');
+  const serialized = JSON.stringify(opening.io.load());
+  assert.equal(parseSchedule(serialized).lease.original.threshold1,67);
+  // Nothing runs while the app is closed; this models a fresh process reading disk.
+  const reboot=rig(parseSchedule(serialized));
+  reboot.setState(FULL);
+  assert.equal(await tickChargeSchedule(at(25,3),reboot.io),'allowing-full');
+  assert.deepEqual(reboot.writes,[]);
+  assert.equal(await tickChargeSchedule(at(25,8),reboot.io),'restored');
+  assert.deepEqual(reboot.writes,[{enabled:true,threshold:67}]);
+  assert.equal(reboot.io.load().lease,null);
+});
+
+test('fresh process preserves a deliberate later cap and does not take over again that night', async () => {
+  const first=rig();
+  await tickChargeSchedule(at(21,22),first.io);
+  const restarted=rig(parseSchedule(JSON.stringify(first.io.load())));
+  restarted.setState({ enabled:1,threshold1:73,threshold2:100 });
+  assert.equal(await tickChargeSchedule(at(22,6),restarted.io),'external-change');
+  assert.equal(await tickChargeSchedule(at(21,23),restarted.io),'waiting');
+  assert.deepEqual(restarted.writes,[]);
+});
+
+test('explicit battery power and nonmatching hardware both fail closed', async () => {
+  const r=rig();
+  r.setAC(false);
+  assert.equal(await tickChargeSchedule(at(21,22),r.io),'waiting-ac');
+  r.setAC(true);
+  r.setState({ matched:false, available:true });
+  assert.equal(await tickChargeSchedule(at(21,22),r.io),'unavailable');
+  assert.deepEqual(r.writes,[]);
+});
+
+test('weekly wall-clock start stays at local 22:00 across a DST transition', () => {
+  const friday=new Date(2026,2,6,22,0);
+  const sunday=nextChargeStart(friday);
+  assert.equal(sunday.getDay(),0);
+  assert.equal(sunday.getHours(),22);
+  assert.equal(sunday.getMinutes(),0);
+  if (process.env.TZ === 'America/New_York') {
+    assert.equal((sunday-friday)/3_600_000,47);
+  }
+  assert.equal(chargeSlot(new Date(2026,2,9,5,59)), '2026-03-08');
+  assert.equal(chargeSlot(new Date(2026,2,9,6)), null);
+});
