@@ -6,6 +6,9 @@ interface Profile { id: string; name: string; native_mode: number; energy_mode: 
 interface Settings { supported: boolean; profiles: Profile[]; auto_ac: string | null; auto_battery: string | null; current_energy: string | null; effective_energy?: string | null; on_ac?: boolean | null; current_native_mode: number | null }
 type Draft = Pick<Settings, 'profiles' | 'auto_ac' | 'auto_battery'>;
 const draftOf = ({ profiles, auto_ac, auto_battery }: Settings): Draft => ({ profiles, auto_ac, auto_battery });
+interface WifiPlanPolicy { plan_guid: string; ac_index: number | null; dc_index: number | null }
+const wifiMode = (value: number | null) => value === null ? '未提供或未能读取'
+  : (['最高性能', '低节能', '中等节能', '最高节能'][value] ?? `未知档位 (${value})`);
 interface BatteryData { instance: string; designed_capacity: number | null; full_capacity: number | null; remaining_capacity: number | null; charge_rate: number | null; discharge_rate: number | null; cycles: number | null; charging: boolean | null; discharging: boolean | null; capacity_relative: number | null }
 interface Policy { policy: string; paths: { target_id: number; drr_enabled: boolean; virtual_hz: number | null }[] }
 interface ApplyResult { applied: string[]; failed: string[]; rollback_failed: string[]; restored?: string[]; relinquished?: string[]; unverified?: string[]; reverted?: boolean; persistence_error?: string }
@@ -33,6 +36,7 @@ export const UsageProfilesPanel: React.FC = () => {
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [message, setMessage] = useState('');
   const [batteryError, setBatteryError] = useState('');
+  const [wifiPolicy, setWifiPolicy] = useState<WifiPlanPolicy | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -198,6 +202,17 @@ export const UsageProfilesPanel: React.FC = () => {
     <div className="quick-row">
       <div><strong>刷新率控制：{policy?.policy === 'fixed' ? '本次固定覆盖' : '跟随 Windows'}</strong><p className="sys-row-desc">DRR：{!policy ? '未知' : policy.paths.some(p => p.drr_enabled) ? '已启用' : '当前未启用（不代表不支持）'}；插拔电不再自动写刷新率。异常退出后的状态请在系统显示设置中确认。</p></div>
       <button className="toggle-btn" disabled={busy} onClick={() => void run(async () => { await invoke('set_auto_min_refresh_on_battery', { enable: false }); setPolicy(await invoke<Policy>('get_display_policy')); setMessage('已交还 Windows 管理；不会擅自开启 DRR'); })}>跟随系统</button>
+    </div>
+    <div className="quick-row">
+      <div><strong>Wi-Fi 电源计划（只读）</strong>
+        <p className="sys-row-desc">这里只显示读取时 Windows 计划保存的档位，不代表网卡实际生效状态。MIMO / SMPS 由网卡驱动管理，当前不读取或修改。</p>
+        {wifiPolicy && <p role="status">插电：{wifiMode(wifiPolicy.ac_index)}；电池：{wifiMode(wifiPolicy.dc_index)}。
+          <br />Windows 计划：{wifiPolicy.plan_guid}</p>}
+      </div>
+      <button className="toggle-btn" disabled={busy} onClick={() => void run(async () => {
+        setWifiPolicy(null);
+        setWifiPolicy(await invoke<WifiPlanPolicy>('get_wifi_plan_policy'));
+      })}>读取 Wi-Fi 电源计划</button>
     </div>
     <div className="quick-row"><div><strong>电池健康与充放电</strong><p className="sys-row-desc">按需读取 Windows 电池驱动，不需要官方后台；不支持的数据不推测。</p></div><button className="toggle-btn" onClick={refreshBattery}>读取／刷新</button></div>
     {batteryError && <p role="status">{batteryError}</p>}

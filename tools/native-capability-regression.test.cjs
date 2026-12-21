@@ -111,3 +111,16 @@ test('automatic AC/DC scene uses known live source and exposes separate effectiv
   assert.ok(body.indexOf('read_power_source()') < body.indexOf('usage_txn::execute'));
   assert.match(body, /Some\(_\) => return Ok\(None\),/);
 });
+
+test('Wi-Fi energy view is a read-only active-plan query, not live MIMO', () => {
+  const status=read('src-tauri/src/system/windows_energy.rs');
+  const body=status.slice(status.indexOf('fn read_wifi_plan_policy'));
+  assert.match(body, /PowerReadACValueIndex/);
+  assert.match(body, /PowerReadDCValueIndex/);
+  assert.match(body, /if current_plan != plan_guid/);
+  assert.doesNotMatch(body, /PowerWrite|PowerSet|RegSet|Command::new/);
+  const panel=read('src/components/UsageProfilesPanel.tsx');
+  assert.match(panel, /不代表网卡实际生效状态/);
+  assert.match(panel, /当前不读取或修改/);
+  assert.match(panel, /未提供或未能读取/);
+});

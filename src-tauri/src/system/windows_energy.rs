@@ -126,3 +126,32 @@ mod tests {
         );
     }
 }
+
+/// Saved policy of the active Windows plan, not live adapter telemetry.
+#[derive(serde::Serialize)]
+pub(crate) struct WifiPlanPolicy {
+    plan_guid: String,
+    ac_index: Option<u32>,
+    dc_index: Option<u32>,
+}
+
+pub(crate) fn read_wifi_plan_policy() -> Result<WifiPlanPolicy, String> {
+    use windows::{core::GUID as WinGuid, Win32::System::{
+        Power::{PowerReadACValueIndex, PowerReadDCValueIndex}, Registry::HKEY,
+    }};
+    const GROUP: WinGuid = WinGuid::from_u128(0x19cbb8fa_5279_450e_9fac_8a3d5fedd0c1);
+    const POLICY: WinGuid = WinGuid::from_u128(0x12bbebe6_58d6_4636_95bb_3217ef867c1a);
+    let (plan, plan_guid) = super::cpu_policy_win::active_plan_guid()?;
+    let read = |ac: bool| -> Option<u32> {
+        let mut value = 0;
+        let read_index = if ac { PowerReadACValueIndex } else { PowerReadDCValueIndex };
+        let code = unsafe { read_index(HKEY::default(), Some(&plan), Some(&GROUP), Some(&POLICY), &mut value) };
+        (code.0 == 0).then_some(value)
+    };
+    let (ac_index, dc_index) = (read(true), read(false));
+    let (_, current_plan) = super::cpu_policy_win::active_plan_guid()?;
+    if current_plan != plan_guid {
+        return Err("读取期间 Windows 电源计划已切换，请重新读取。".into());
+    }
+    Ok(WifiPlanPolicy { plan_guid, ac_index, dc_index })
+}

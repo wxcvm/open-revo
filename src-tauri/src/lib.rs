@@ -200,6 +200,7 @@ fn run_hardware() {
             commands::gpu_cmd::restore_gpu_driver_session,
             commands::hardware_cmd::get_display_policy,
             commands::usage_cmd::get_usage_settings,
+            commands::usage_cmd::get_wifi_plan_policy,
             commands::usage_cmd::save_usage_settings,
             commands::usage_cmd::apply_usage_profile,
             commands::usage_cmd::set_windows_energy,
