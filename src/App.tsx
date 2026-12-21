@@ -5,6 +5,7 @@ import { listen, emit } from '@tauri-apps/api/event';
 import { HardwareState, PowerMode } from './types/hardware';
 import { MiniDrawer } from './components/MiniDrawer';
 import { FullDashboard } from './components/FullDashboard';
+import { useChargeScheduleRunner } from './ChargeScheduleRuntime';
 import { ModelCapabilities } from './plugins/plugin_manifest';
 
 const BLD_PREVIEW_STATE: HardwareState = {
@@ -153,6 +154,7 @@ export default function App() {
   const realCapabilitiesRef = useRef<ModelCapabilities | undefined>(isBldPreview ? BLD_PREVIEW_CAPABILITIES : undefined);
   const [capabilities, setCapabilities] = useState<ModelCapabilities | undefined>(isBldPreview ? BLD_PREVIEW_CAPABILITIES : undefined);
   const [previewMode, setPreviewMode] = useState<'real' | 'thin_light' | 'gaming'>('real');
+  useChargeScheduleRunner(isTauriEnv && !isBldPreview && previewMode === 'real' && !hardwareState.is_mock);
 
   useEffect(() => {
     if (isBldPreview) return;

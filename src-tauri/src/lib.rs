@@ -191,6 +191,8 @@ fn run_hardware() {
             commands::hardware_cmd::get_display_monitors,
             commands::charge_cmd::get_native_charge_state,
             commands::charge_cmd::apply_native_charge_policy,
+            commands::charge_cmd::get_native_charge_schedule_power,
+            commands::charge_cmd::apply_scheduled_native_charge,
             commands::gpu_cmd::get_gpu_driver_graphics_state,
             commands::gpu_cmd::set_gpu_driver_toggle,
             commands::gpu_cmd::set_gpu_driver_chill_fps,

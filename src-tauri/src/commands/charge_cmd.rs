@@ -119,6 +119,69 @@ pub async fn get_native_charge_state() -> Result<ChargeState, String> {
     Ok(state)
 }
 
+#[cfg(windows)]
+fn schedule_ac_online() -> Option<bool> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // Unknown AC state, failed query, and machines with no battery all fail closed.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    if status.BatteryFlag == 255 || status.BatteryFlag & 128 != 0 {
+        return None;
+    }
+    match status.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn schedule_ac_online() -> Option<bool> {
+    None
+}
+
+#[tauri::command]
+pub fn get_native_charge_schedule_power() -> Option<bool> {
+    if !identity_gate().is_matched() || !crate::hal::xingyao::via_service() {
+        return None;
+    }
+    schedule_ac_online()
+}
+
+/// Scheduled charging only uses the existing installed, model-gated service.
+/// It never retries or falls back to direct PMC2 access.
+#[tauri::command]
+pub async fn apply_scheduled_native_charge(
+    enabled: bool,
+    threshold: u8,
+    expected: NativeChargeSnapshot,
+) -> Result<ApplyOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        p916f_charge::validate_request(enabled, threshold)?;
+        if !identity_gate().is_matched() || !crate::hal::xingyao::via_service() {
+            return Err("已禁用定时充电写入：当前硬件或安装版服务不受支持".into());
+        }
+        if schedule_ac_online() != Some(true) {
+            return Err("未确认接通交流电源，未执行定时写入".into());
+        }
+        let snapshot = crate::hal::xingyao::exchange(openrevo_hardware::Action::Charge {
+            enabled: expected.enabled,
+            first: expected.threshold1,
+            second: expected.threshold2,
+            limit: threshold,
+        })?;
+        let (enabled, threshold1, threshold2) = snapshot.charge.ok_or("未取得充电回读")?;
+        Ok(ApplyOutcome {
+            applied: true,
+            failed: None,
+            rollback: None,
+            state: Some(NativeChargeSnapshot { enabled, threshold1, threshold2 }),
+        })
+    })
+    .await
+    .map_err(|error| format!("Scheduled charge task failed: {error}"))?
+}
+
 /// Applies one enabled/disabled policy transaction.
 ///
 /// `expected` must be the exact snapshot the UI last read. If the EC state has

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { BatteryCharging, RefreshCw } from 'lucide-react';
+import { acquireManualCharge, ChargeScheduleControls } from '../../ChargeScheduleRuntime';
 
 interface NativeChargeSnapshot {
   enabled: number;
@@ -115,6 +116,11 @@ export const NativeChargePanel: React.FC = () => {
       return;
     }
 
+    const release = acquireManualCharge();
+    if (!release) {
+      setMessage('定时充电正在处理，或其记录不可写；请稍后重试。');
+      return;
+    }
     const expected: NativeChargeSnapshot = {
       enabled: state.enabled,
       threshold1: state.threshold1,
@@ -137,9 +143,9 @@ export const NativeChargePanel: React.FC = () => {
     } catch (cause) {
       setMessage(`写入未确认：${String(cause)}`);
     } finally {
-      await refresh();
-      setBusy(false);
-      pending.current = false;
+
+      try { await refresh(); }
+      finally { setBusy(false); pending.current = false; release(); }
     }
   };
 
@@ -278,6 +284,7 @@ export const NativeChargePanel: React.FC = () => {
         </div>
       </div>
 
+      <ChargeScheduleControls />
       {error && (
         <div className="quick-row" role="alert">
           {error}
