@@ -3,13 +3,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 interface Profile { id: string; name: string; native_mode: number; energy_mode: string; brightness: number | null; keyboard_timeout: number | null; refresh_hz: number | null }
-interface Settings { supported: boolean; profiles: Profile[]; auto_ac: string | null; auto_battery: string | null; current_energy: string | null; current_native_mode: number | null }
+interface Settings { supported: boolean; profiles: Profile[]; auto_ac: string | null; auto_battery: string | null; current_energy: string | null; effective_energy?: string | null; on_ac?: boolean | null; current_native_mode: number | null }
 type Draft = Pick<Settings, 'profiles' | 'auto_ac' | 'auto_battery'>;
 const draftOf = ({ profiles, auto_ac, auto_battery }: Settings): Draft => ({ profiles, auto_ac, auto_battery });
 interface BatteryData { instance: string; designed_capacity: number | null; full_capacity: number | null; remaining_capacity: number | null; charge_rate: number | null; discharge_rate: number | null; cycles: number | null; charging: boolean | null; discharging: boolean | null; capacity_relative: number | null }
 interface Policy { policy: string; paths: { target_id: number; drr_enabled: boolean; virtual_hz: number | null }[] }
 interface ApplyResult { applied: string[]; failed: string[]; rollback_failed: string[]; restored?: string[]; relinquished?: string[]; unverified?: string[]; reverted?: boolean; persistence_error?: string }
 const energyNames: Record<string, string> = { efficiency: '最佳能效', balanced: '平衡', performance: '最佳性能' };
+const liveFields = ({ current_energy, effective_energy, on_ac, current_native_mode }: Settings) =>
+  ({ current_energy, effective_energy, on_ac, current_native_mode });
 const positive = (value: number | null | undefined): value is number => typeof value === 'number' && value > 0 && value < 0xffffffff;
 // Only report what the backend verified by readback; never call an unknown
 // readback "restored" and never hide an externally changed value.
@@ -42,7 +44,7 @@ export const UsageProfilesPanel: React.FC = () => {
     const current = await invoke<Settings>('get_usage_settings');
     if (!current) return;
     setSettings(previous => previous
-      ? { ...previous, current_energy: current.current_energy, current_native_mode: current.current_native_mode }
+      ? { ...previous, ...liveFields(current) }
       : current);
   };
   const refreshBattery = () => {
@@ -62,7 +64,7 @@ export const UsageProfilesPanel: React.FC = () => {
         invoke<Settings>('get_usage_settings').then(current => {
           if (!currentResult() || !current) return;
           if (!baseline.current) baseline.current = draftOf(current);
-          setSettings(previous => previous ? { ...previous, current_energy: current.current_energy, current_native_mode: current.current_native_mode } : current);
+          setSettings(previous => previous ? { ...previous, ...liveFields(current) } : current);
         }).catch(e => { if (currentResult() && !baseline.current) setMessage(`读取场景失败：${String(e)}`); }),
       ]).finally(() => { polling = false; });
     };
@@ -74,7 +76,10 @@ export const UsageProfilesPanel: React.FC = () => {
       else stop();
     }).catch(() => {});
     register(listen<ApplyResult>('usage-profile-applied', ({ payload }) => {
-      if (alive) setAutoResult(describeApply('插拔电场景', payload));
+      if (alive) {
+        setAutoResult(describeApply('插拔电场景', payload));
+        refresh();
+      }
     }));
     register(listen<string>('usage-profile-error', ({ payload }) => {
       if (alive) setAutoResult(`自动场景未应用：${payload}`);
@@ -138,11 +143,18 @@ export const UsageProfilesPanel: React.FC = () => {
     {message && <div role="status" className="usage-notice">{message}</div>}
     {autoResult && <div role="status" className="usage-notice">{autoResult}</div>}
     <div className="quick-row">
-      <div><strong>Windows 能源模式</strong><p className="sys-row-desc">独立于固件档位；手动选择关闭旧版档位联动。已保存的自动场景仍会在下次插拔电时接管。</p></div>
+      <div><strong>Windows 能源模式</strong>
+        <p className="sys-row-desc">独立于固件档位；手动选择关闭旧版档位联动。已保存的自动场景仍会在下次插拔电时接管。</p>
+        <p className="sys-row-desc" aria-live="polite">
+          当前供电：{settings?.on_ac === true ? '已接通电源' : settings?.on_ac === false ? '使用电池' : '未能确认'}；实际生效：{energyNames[settings?.effective_energy ?? ''] ?? '未能确认'}。
+        </p>
+        {settings?.current_energy && settings.effective_energy && settings.current_energy !== settings.effective_energy &&
+          <p role="status" className="sys-row-desc">Windows 所选模式与实际生效不同；以实际生效为准。</p>}
+      </div>
       <select aria-label="Windows 能源模式" disabled={busy || !settings} value={settings?.current_energy ?? ''} onChange={e => {
         const mode = e.target.value;
         void run(async () => {
-          try { await invoke('set_windows_energy', { mode }); setMessage('Windows 能源模式已确认'); }
+          try { await invoke('set_windows_energy', { mode }); setMessage('Windows 所选模式已回读；实际生效见下方。'); }
           finally { await refreshLive().catch(() => {}); }
         });
       }}><option value="" disabled>未提供或正在读取</option>{Object.entries(energyNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select>

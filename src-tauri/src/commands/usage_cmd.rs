@@ -71,6 +71,10 @@ pub struct UsageSettings {
     #[serde(default)]
     pub current_energy: Option<String>,
     #[serde(default)]
+    pub effective_energy: Option<String>,
+    #[serde(default)]
+    pub on_ac: Option<bool>,
+    #[serde(default)]
     pub current_native_mode: Option<u8>,
 }
 
@@ -93,10 +97,13 @@ pub async fn get_usage_settings() -> Result<UsageSettings, String> {
 fn read_usage_settings() -> UsageSettings {
     let cfg = config::load_config();
     let supported = crate::hal::xingyao::is_active();
-    let current_energy = read_energy().ok().and_then(|guid| ["efficiency", "balanced", "performance"]
-        .into_iter().find(|name| energy_guid(name).ok() == Some(guid)).map(str::to_owned));
+    let energy_name = |guid: power::GUID| ["efficiency", "balanced", "performance"]
+        .into_iter().find(|name| energy_guid(name).ok() == Some(guid)).map(str::to_owned);
+    let current_energy = read_energy().ok().and_then(energy_name);
+    let effective_energy = crate::system::windows_energy::get_effective_overlay_scheme().ok().and_then(energy_name);
+    let on_ac = crate::system::windows_energy::read_power_source();
     UsageSettings { supported, profiles: cfg.usage_profiles, auto_ac: cfg.usage_auto_ac,
-        auto_battery: cfg.usage_auto_battery, current_energy,
+        auto_battery: cfg.usage_auto_battery, current_energy, effective_energy, on_ac,
         current_native_mode: if supported { crate::hal::xingyao::read_mode().ok() } else { None } }
 }
 
@@ -242,6 +249,15 @@ fn apply_profile(id: Option<String>, automatic: Option<bool>, app: tauri::AppHan
     let _energy = crate::system::vendor_bus::ENERGY_LOCK.lock();
     let cfg = config::load_config();
     let save_manual_preferences = automatic.is_none();
+    // A queued edge can become stale while waiting for a manual scene to finish.
+    // On unavailable Win32 power telemetry, do not guess the source or write.
+    if let Some(expected_source) = automatic {
+        match crate::system::windows_energy::read_power_source() {
+            Some(current_source) if current_source == expected_source => {}
+            Some(_) => return Ok(None),
+            None => return Err("未能确认当前供电状态，未应用自动场景".into()),
+        }
+    }
     let id = match automatic {
         Some(true) => cfg.usage_auto_ac.clone(),
         Some(false) => cfg.usage_auto_battery.clone(),
@@ -250,7 +266,7 @@ fn apply_profile(id: Option<String>, automatic: Option<bool>, app: tauri::AppHan
     let Some(id) = id else { return Ok(None); };
     require_native()?;
     let settings = UsageSettings { supported: true, profiles: cfg.usage_profiles, auto_ac: cfg.usage_auto_ac,
-        auto_battery: cfg.usage_auto_battery, current_energy: None, current_native_mode: None };
+        auto_battery: cfg.usage_auto_battery, current_energy: None, effective_energy: None, on_ac: None, current_native_mode: None };
     validate(&settings)?;
     let profile = settings.profiles.iter().find(|p| p.id == id).ok_or("Profile not found")?;
     let plan = Plan {
@@ -296,7 +312,7 @@ pub async fn get_battery_health() -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn settings() -> UsageSettings { UsageSettings { supported: true, profiles: config::default_usage_profiles(), auto_ac: None, auto_battery: None, current_energy: None, current_native_mode: None } }
+    fn settings() -> UsageSettings { UsageSettings { supported: true, profiles: config::default_usage_profiles(), auto_ac: None, auto_battery: None, current_energy: None, effective_energy: None, on_ac: None, current_native_mode: None } }
     #[test] fn presets_are_valid_and_do_not_take_display_ownership() {
         let s = settings(); validate(&s).unwrap();
         assert!(s.profiles.iter().all(|p| p.refresh_hz.is_none() && p.brightness.is_none() && p.keyboard_timeout.is_none()));

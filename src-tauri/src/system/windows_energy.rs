@@ -3,7 +3,10 @@ use windows::{
     core::{s, w},
     Win32::{
         Foundation::{HANDLE, HMODULE},
-        System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+        System::{
+            LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+        },
     },
 };
 #[repr(C)]
@@ -66,10 +69,35 @@ pub(crate) fn set_active_overlay_scheme(guid_ptr: *const GUID) -> u32 {
     }
 }
 
+pub(crate) fn read_power_source() -> Option<bool> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
+        return None;
+    }
+    match status.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 pub(crate) fn get_actual_overlay_scheme() -> Result<GUID, String> {
+    read_overlay_scheme(false)
+}
+
+pub(crate) fn get_effective_overlay_scheme() -> Result<GUID, String> {
+    read_overlay_scheme(true)
+}
+
+fn read_overlay_scheme(effective: bool) -> Result<GUID, String> {
     unsafe {
         let module = power_library().ok_or("Windows power library unavailable")?;
-        let function = GetProcAddress(module, s!("PowerGetActualOverlayScheme"))
+        let entry = if effective {
+            s!("PowerGetEffectiveOverlayScheme")
+        } else {
+            s!("PowerGetActualOverlayScheme")
+        };
+        let function = GetProcAddress(module, entry)
             .ok_or("Windows energy readback unavailable")?;
         let function: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(function);
         let mut guid = GUID_BALANCED;

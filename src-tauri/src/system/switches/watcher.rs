@@ -57,6 +57,7 @@ pub fn start_hardware_state_watcher(
         let mut last_cam = Some(super::camera::get_realtime_camera_state(has_ec_switches, cfg.camera_enabled));
         let mut last_mic = super::audio::get_microphone_state();
         let mut last_ac_line: Option<bool> = None;
+        let mut last_usage_ac_line: Option<bool> = None;
         let mut last_dc_line: Option<bool> = None;
         let mut last_win_lock = Some(cfg.win_key_locked);
         let mut last_win_toggle_time = std::time::Instant::now() - std::time::Duration::from_secs(10);
@@ -342,14 +343,20 @@ pub fn start_hardware_state_watcher(
             last_dc_line = Some(is_dc);
 
 
-            if crate::hal::xingyao::is_active() && last_ac_line.is_some_and(|previous| previous != is_ac) {
-                match crate::commands::usage_cmd::apply_automatic_profile(is_ac, app.clone()) {
-                    Ok(Some(result)) => { use tauri::Emitter; let _ = app.emit("usage-profile-applied", result); }
-                    Ok(None) => {}
-                    Err(error) => {
-                        crate::log_warn!("USAGE_PROFILE", "{}", error);
-                        use tauri::Emitter;
-                        let _ = app.emit("usage-profile-error", error);
+            if crate::hal::xingyao::is_active() {
+                // Unlike the legacy UI status, a failed read is not assumed to
+                // be AC. Keep the last known edge across transient read failure.
+                if let Some(on_ac) = crate::system::windows_energy::read_power_source() {
+                    if last_usage_ac_line.replace(on_ac).is_some_and(|previous| previous != on_ac) {
+                        match crate::commands::usage_cmd::apply_automatic_profile(on_ac, app.clone()) {
+                            Ok(Some(result)) => { use tauri::Emitter; let _ = app.emit("usage-profile-applied", result); }
+                            Ok(None) => {}
+                            Err(error) => {
+                                crate::log_warn!("USAGE_PROFILE", "{}", error);
+                                use tauri::Emitter;
+                                let _ = app.emit("usage-profile-error", error);
+                            }
+                        }
                     }
                 }
             }

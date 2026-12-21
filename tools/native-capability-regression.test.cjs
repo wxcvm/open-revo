@@ -55,7 +55,7 @@ test('Windows policy failure is propagated rather than saved as success', () => 
 test('power transitions never set fixed refresh rates or announce unconfirmed success', () => {
   const watcher=read('src-tauri/src/system/switches/watcher.rs');
   assert.doesNotMatch(watcher, /set_monitor_refresh_rate|auto_min_refresh_on_battery|refresh-rate-changed/);
-  assert.match(watcher, /previous != is_ac/);
+  assert.match(watcher, /previous != on_ac/);
 });
 
 test('display changes are explicit, temporary and restored only while still owned', () => {
@@ -94,4 +94,20 @@ test('scene display control never falls back to an external primary display', ()
   assert.match(body, /is_internal/);
   assert.doesNotMatch(body, /or_else|is_primary/);
   assert.match(read('src-tauri/src/commands/usage_cmd.rs'), /set_internal_fixed/);
+});
+
+test('automatic AC/DC scene uses known live source and exposes separate effective overlay', () => {
+  const win=read('src-tauri/src/system/windows_energy.rs');
+  const usage=read('src-tauri/src/commands/usage_cmd.rs');
+  const watcher=read('src-tauri/src/system/switches/watcher.rs');
+  assert.match(win, /0 => Some\(false\),\s+1 => Some\(true\),\s+_ => None/);
+  assert.match(win, /PowerGetEffectiveOverlayScheme/);
+  assert.match(win, /PowerGetActualOverlayScheme/);
+  assert.match(watcher, /if let Some\(on_ac\) = crate::system::windows_energy::read_power_source\(\)/);
+  assert.match(watcher, /last_usage_ac_line.replace\(on_ac\)/);
+  const body=usage.slice(usage.indexOf('fn apply_profile('),usage.indexOf('pub async fn get_battery_health'));
+  assert.ok(body.indexOf('CONTROL_MODE_LOCK.lock') < body.indexOf('read_power_source()'));
+  assert.ok(body.indexOf('ENERGY_LOCK.lock') < body.indexOf('read_power_source()'));
+  assert.ok(body.indexOf('read_power_source()') < body.indexOf('usage_txn::execute'));
+  assert.match(body, /Some\(_\) => return Ok\(None\),/);
 });
