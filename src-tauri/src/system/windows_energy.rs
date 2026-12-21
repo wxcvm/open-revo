@@ -144,9 +144,14 @@ pub(crate) fn read_wifi_plan_policy() -> Result<WifiPlanPolicy, String> {
     let (plan, plan_guid) = super::cpu_policy_win::active_plan_guid()?;
     let read = |ac: bool| -> Option<u32> {
         let mut value = 0;
-        let read_index = if ac { PowerReadACValueIndex } else { PowerReadDCValueIndex };
-        let code = unsafe { read_index(HKEY::default(), Some(&plan), Some(&GROUP), Some(&POLICY), &mut value) };
-        (code.0 == 0).then_some(value)
+        let code = unsafe {
+            if ac {
+                PowerReadACValueIndex(HKEY::default(), Some(&plan), Some(&GROUP), Some(&POLICY), &mut value).0
+            } else {
+                PowerReadDCValueIndex(HKEY::default(), Some(&plan), Some(&GROUP), Some(&POLICY), &mut value)
+            }
+        };
+        (code == 0).then_some(value)
     };
     let (ac_index, dc_index) = (read(true), read(false));
     let (_, current_plan) = super::cpu_policy_win::active_plan_guid()?;
