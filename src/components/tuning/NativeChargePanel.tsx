@@ -116,25 +116,26 @@ export const NativeChargePanel: React.FC = () => {
       return;
     }
 
-    const release = acquireManualCharge();
-    if (!release) {
-      setMessage('定时充电正在处理，或其记录不可写；请稍后重试。');
-      return;
-    }
     const expected: NativeChargeSnapshot = {
       enabled: state.enabled,
       threshold1: state.threshold1,
       threshold2: state.threshold2,
     };
 
+    const release = acquireManualCharge(expected);
+    if (!release) {
+      setMessage('定时充电正在处理，或其记录不可写；请稍后重试。');
+      return;
+    }
     pending.current = true;
     generation.current++;
     setBusy(true);
     setError('');
     setMessage('');
 
+    let outcome: NativeChargeOutcome | undefined;
     try {
-      const outcome = await invoke<NativeChargeOutcome>('apply_native_charge_policy', {
+      outcome = await invoke<NativeChargeOutcome>('apply_native_charge_policy', {
         enabled,
         threshold: nextThreshold,
         expected,
@@ -145,7 +146,14 @@ export const NativeChargePanel: React.FC = () => {
     } finally {
 
       try { await refresh(); }
-      finally { setBusy(false); pending.current = false; release(); }
+      finally {
+        setBusy(false);
+        pending.current = false;
+        const requested = enabled
+          ? { enabled: 1, threshold1: nextThreshold, threshold2: T2_FULL }
+          : { enabled: 0, threshold1: 0, threshold2: 0 };
+        if (!release(outcome, requested)) setMessage('定时计划已暂停；请核对当前充电上限及上次操作。');
+      }
     }
   };
 

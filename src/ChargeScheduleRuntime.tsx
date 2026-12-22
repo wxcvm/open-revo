@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  DEFAULT_SCHEDULE, nextChargeStart, parseSchedule, tickChargeSchedule,
+  DEFAULT_SCHEDULE, beginManualCharge, confirmManualCharge, nextChargeStart, parseSchedule, tickChargeSchedule,
 } from './chargeSchedule.mjs';
 import type { ChargeSchedule, ChargeSnapshot } from './chargeSchedule.mjs';
 
@@ -49,19 +49,40 @@ export function useChargeScheduleRunner(active: boolean) {
   }, [active]);
 }
 
-/** Serializes the existing manual form with a scheduled write. An explicit manual
- * update releases our lease, so its result is never restored over later. */
-export function acquireManualCharge(): (() => void) | null {
+/** Serialize manual overrides but retain the recovery receipt until verified. */
+export function acquireManualCharge(expected: ChargeSnapshot): ((
+  result: {applied:boolean;state:ChargeSnapshot|null}|undefined,
+  requested:ChargeSnapshot,
+) => boolean) | null {
   if (busy) return null;
-  let data: ChargeSchedule | undefined;
-  try { data = load(); } catch { /* corrupt schedule cannot execute */ }
-  if (data?.lease) {
-    try { save({ ...data, lease: null, enabled: false }); lastStatus = 'off'; }
-    catch { return null; } // cannot safely release the schedule's ownership
+  let before: ChargeSchedule;
+  let journal: ChargeSchedule | null;
+  try {
+    before = load();
+    journal = beginManualCharge(io, before);
+  } catch {
+    lastStatus = 'needs-review';
+    notify();
+    return null;
   }
   busy = true;
   notify();
-  return () => { busy = false; notify(); };
+  return (result, requested) => {
+    try {
+      if (!journal) return true;
+      const current = load();
+      const next = confirmManualCharge(current, before, journal, result, requested, expected);
+      if (next !== current) save(next);
+      lastStatus = !next.lease ? 'off' : next.lease.phase === 'owned' ? 'waiting' : 'needs-review';
+      return next !== current;
+    } catch {
+      lastStatus = 'needs-review';
+      return false;
+    } finally {
+      busy = false;
+      notify();
+    }
+  };
 }
 
 const hints: Record<string, string> = {
@@ -92,7 +113,7 @@ export function ChargeScheduleControls() {
     if (busy) return;
     try {
       const current = load();
-      if (current.lease?.phase === 'attention' || current.lease?.phase === 'opening' || current.lease?.phase === 'restoring') return;
+      if (current.lease && current.lease.phase !== 'owned') return;
       save({ ...current, enabled: !current.enabled });
       notify();
       void sample();

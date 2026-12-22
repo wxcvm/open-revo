@@ -1,5 +1,5 @@
 export interface ChargeSnapshot { enabled:number; threshold1:number; threshold2:number }
-export type ChargePhase = 'opening' | 'owned' | 'restoring' | 'attention';
+export type ChargePhase = 'opening' | 'owned' | 'restoring' | 'attention' | 'manual';
 export interface ChargeSchedule {
   enabled:boolean;
   attemptedSlot:string|null;
@@ -19,3 +19,6 @@ export function tickChargeSchedule(now:Date, io:{
   readState():Promise<Partial<ChargeSnapshot> & {matched?:boolean; available?:boolean}>;
   apply(enabled:boolean,threshold:number,expected:ChargeSnapshot):Promise<{applied:boolean; state:ChargeSnapshot|null}>;
 }):Promise<string>;
+
+export function beginManualCharge(io:{load():ChargeSchedule;save(settings:ChargeSchedule):void}, before:ChargeSchedule):ChargeSchedule|null;
+export function confirmManualCharge(current:ChargeSchedule, before:ChargeSchedule, journal:ChargeSchedule|null, result:{applied:boolean;state:ChargeSnapshot|null}|undefined, requested:ChargeSnapshot, expected:ChargeSnapshot):ChargeSchedule;

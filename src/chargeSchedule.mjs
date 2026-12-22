@@ -35,6 +35,27 @@ export function isCap(state) {
 
 const same = (a, b) => a && b && a.enabled === b.enabled &&
   a.threshold1 === b.threshold1 && a.threshold2 === b.threshold2;
+/** Persist the HOLD before manual IPC. A restart must never treat an
+ * unresolved manual request as normal scheduled ownership. */
+export function beginManualCharge(io, before) {
+  if (!before.lease) return null;
+  const journal = { ...before, lease: { ...before.lease, phase: 'manual' } };
+  io.save(journal);
+  if (JSON.stringify(io.load()) !== JSON.stringify(journal)) throw new Error('manual-journal-not-saved');
+  return journal;
+}
+
+export function confirmManualCharge(current, before, journal, result, requested, expected) {
+  if (!journal || JSON.stringify(current) !== JSON.stringify(journal)) return current;
+  if (result?.applied === true && same(result.state, requested)) {
+    return { ...current, lease: null, enabled: false };
+  }
+  // A verified failed write that left the exact scheduled state unchanged
+  // can return ownership. Unknown results and older unresolved journals cannot.
+  if (before.lease?.phase === 'owned' && result?.applied === false &&
+      same(expected, FULL) && same(result.state, FULL)) return before;
+  return current;
+}
 const validSlot = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 export const DEFAULT_SCHEDULE = Object.freeze({ enabled: false, attemptedSlot: null, lease: null });
 
@@ -44,7 +65,7 @@ export function parseSchedule(value) {
   if (typeof parsed?.enabled !== 'boolean' ||
       (parsed.attemptedSlot !== null && !validSlot(parsed.attemptedSlot)) ||
       (parsed.lease !== null && (!validSlot(parsed.lease?.slot) ||
-        !['opening', 'owned', 'restoring', 'attention'].includes(parsed.lease?.phase) ||
+        !['opening', 'owned', 'restoring', 'attention', 'manual'].includes(parsed.lease?.phase) ||
         !isCap(parsed.lease?.original)))) throw new Error('invalid-charge-schedule');
   return parsed;
 }
@@ -57,7 +78,7 @@ export async function tickChargeSchedule(now, io) {
   if (lease && lease.phase !== 'owned') return 'needs-review';
   if (!lease && !data.enabled) return 'off';
   if (!lease && (!slot || data.attemptedSlot === slot)) return 'waiting';
-  if (lease && data.enabled && lease.slot === slot) return 'allowing-full';
+  const holding = lease && data.enabled && lease.slot === slot;
 
   const power = await io.readPower();
   if (power !== true) return 'waiting-ac';
@@ -72,6 +93,7 @@ export async function tickChargeSchedule(now, io) {
       save({ ...data, lease: null });
       return 'external-change';
     }
+    if (holding) return 'allowing-full';
     save({ ...data, lease: { ...lease, phase: 'restoring' } });
     let restored = false;
     try {
