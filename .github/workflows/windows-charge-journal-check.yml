@@ -1,0 +1,35 @@
+name: Verify exact OpenRevo Windows candidate
+on:
+  push:
+    branches: [verify/windows-charge-journal-472148bf]
+    paths: ['.github/workflows/windows-charge-journal-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'wxcvm/open-revo'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 472148bfaa3938a2cd233841d8f55012fbab3ed6
+          persist-credentials: false
+      - name: Verify exact source
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 472148bfaa3938a2cd233841d8f55012fbab3ed6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.28.0'
+          run_install: false
+      - name: Check frontend and build web assets
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Check Windows Rust library with production features
+        shell: bash
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml -p open-revo --lib --features custom-protocol --target x86_64-pc-windows-msvc
