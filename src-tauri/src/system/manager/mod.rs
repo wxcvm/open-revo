@@ -167,6 +167,9 @@ pub(crate) async fn manager_hardware_service(
         return Err("仅在标准硬件面板中提供服务控制".into());
     }
     action.validate()?;
+    if matches!(action, openrevo_hardware::Action::MimoStatus {} | openrevo_hardware::Action::MimoOptIn { .. } | openrevo_hardware::Action::MimoRetryRestore {}) {
+        return Err("请使用 AX210 MIMO 专用面板".into());
+    }
     blocking(move || {
         if !matches!(action, openrevo_hardware::Action::Status {} | openrevo_hardware::Action::Telemetry {})
             && crate::system::config::load_config().use_vendor_bus

@@ -136,6 +136,7 @@ fn run_hardware() {
             crate::system::manager::manager_session,
             crate::system::manager::hardware_overview::manager_hardware_overview,
             crate::system::manager::manager_hardware_service,
+            commands::power_cmd::ax210_mimo_policy,
             crate::system::manager::manager_quick_controls,
             crate::system::manager::manager_set_quick_control,
             crate::system::manager::manager_health,

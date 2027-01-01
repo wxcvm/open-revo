@@ -25,6 +25,9 @@ pub const MAX_REPLY: usize = 4096;
 pub enum Action {
     Status {},
     Telemetry {},
+    MimoStatus {},
+    MimoOptIn { expected: bool, enabled: bool },
+    MimoRetryRestore {},
     Mode {
         expected: u8,
         value: u8,
@@ -45,6 +48,9 @@ impl Action {
         match self {
             Self::Status {}
             | Self::Telemetry {}
+            | Self::MimoStatus {}
+            | Self::MimoOptIn { .. }
+            | Self::MimoRetryRestore {}
             | Self::Mode {
                 expected: 2 | 3,
                 value: 2 | 3,
@@ -72,6 +78,18 @@ pub struct Snapshot {
     pub fans: Option<(u16, u16)>,
     pub charge: Option<(u8, u8, u8)>,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimo: Option<MimoPolicyStatus>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct MimoPolicyStatus {
+    pub enabled: bool,
+    pub supported: bool,
+    pub power: String,
+    pub registry_value: Option<String>,
+    pub original_value: Option<String>,
+    pub restore_pending: bool,
+    pub message: String,
 }
 pub type Reply = Result<Snapshot, String>;
 
@@ -164,6 +182,9 @@ mod tests {
         for raw in [
             r#"{"op":"status","extra":0}"#,
             r#"{"op":"execute"}"#,
+            r#"{"op":"mimo_opt_in","expected":false,"enabled":true,"adapter":"Wi-Fi"}"#,
+            r#"{"op":"mimo_opt_in","expected":false,"enabled":3}"#,
+            r#"{"op":"mimo_status","value":"3"}"#,
             r#"{"op":"mode","value":3}"#,
             r#"{"op":"mode","expected":3,"value":255}"#,
             r#"{"op":"charge","enabled":0,"first":0,"second":0,"limit":101}"#,
@@ -179,6 +200,9 @@ mod tests {
         }
         for a in [
             Action::Status {},
+            Action::MimoStatus {},
+            Action::MimoOptIn { expected: false, enabled: true },
+            Action::MimoRetryRestore {},
             Action::Mode {
                 expected: 2,
                 value: 3,

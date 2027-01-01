@@ -1,6 +1,7 @@
 import { UsageProfilesPanel } from './UsageProfilesPanel';
 import { CpuPolicyPanel } from './tuning/CpuPolicyPanel';
 import { NativeChargePanel } from './tuning/NativeChargePanel';
+import { Ax210MimoPanel } from './tuning/Ax210MimoPanel';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Zap, Battery, Plug, ShieldCheck, Globe, Ban, Lock, Clock, Moon, Snowflake, Info } from 'lucide-react';
@@ -131,6 +132,7 @@ export const PowerTuningView: React.FC<{ sleepModeName?: string }> = ({ sleepMod
       <UsageProfilesPanel />
       <CpuPolicyPanel />
       <NativeChargePanel />
+      <Ax210MimoPanel />
       {loading && <div className="quick-row" role="status">正在应用电源设置…</div>}
       {error && <div className="quick-row" role="alert">{error}</div>}
       {readError && <div className="quick-row" role="alert"><span>电源状态读取失败：{readError}</span>

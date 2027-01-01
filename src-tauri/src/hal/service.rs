@@ -21,6 +21,13 @@ fn supported(maker: &str, board: &str, bios: &str) -> bool {
         && bios == vault::p916f_pmc2::BIOS_VERSION
 }
 
+// Reuse the service's exact hardware identity gate; no broadened privileges.
+pub fn mimo_board_supported() -> bool {
+    let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS") else { return false; };
+    let field = |name: &str| key.get_value::<String, _>(name).unwrap_or_default();
+    supported(&field("BaseBoardManufacturer"), &field("BaseBoardProduct"), &field("BIOSVersion"))
+}
+
 fn guard<T: PartialEq>(current: T, expected: T) -> Result<(), String> {
     if current != expected {
         return Err("硬件状态已变化，请刷新后重试".into());
@@ -45,6 +52,7 @@ pub fn execute(action: Action) -> Reply {
     let gate = verify_identity(Some(vault::xingyao::MODEL_ID), &bios);
     match action {
         Action::Status {} | Action::Telemetry {} => {}
+        Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => return Err("MIMO 命令仅由网络策略服务处理".into()),
         Action::Mode { expected, value } => {
             guard(native::read_mode()?, expected)?;
             if value != expected {
@@ -112,6 +120,7 @@ pub fn execute(action: Action) -> Reply {
 fn confirm(action: Action, s: Snapshot) -> Reply {
     let verified = match action {
         Action::Status {} | Action::Telemetry {} => true,
+        Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => false,
         Action::Mode { value, .. } => s.mode == Some(value),
         Action::Timer { seconds, .. } => s.timer == Some(seconds),
         Action::Charge { limit: 100, .. } => matches!(s.charge, Some((0, _, _))),
