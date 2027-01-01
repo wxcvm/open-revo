@@ -95,7 +95,7 @@ pub async fn get_native_charge_state() -> Result<ChargeState, String> {
                 threshold2: None,
                 reason: None,
             };
-            match crate::hal::xingyao::exchange(openrevo_hardware::Action::Status {}) {
+            match crate::hal::xingyao::exchange(openrevo_hardware::Action::ChargeStatus {}) {
                 Ok(s) => {
                     if let Some((enabled, first, second)) = s.charge {
                         state.enabled = Some(enabled);

@@ -26,7 +26,10 @@ pub(crate) static WRITE_GATE: Mutex<()> = Mutex::new(());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static RETRY: AtomicBool = AtomicBool::new(false);
 static STATUS: LazyLock<Mutex<MimoPolicyStatus>> =
-    LazyLock::new(|| Mutex::new(MimoPolicyStatus::default()));
+    LazyLock::new(|| Mutex::new(MimoPolicyStatus {
+        message: "等待服务读取策略和网卡（尚未确认）".into(),
+        ..Default::default()
+    }));
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -65,19 +68,22 @@ fn lease() -> Result<Option<Lease>, String> {
     }
 }
 fn save_lease(l: Option<&Lease>) -> Result<(), String> {
-    save(JOURNAL, &serde_json::to_string(&l).map_err(err)?)
+    save(JOURNAL, &serde_json::to_string(&l).map_err(err)?)?;
+    let mut s = STATUS.lock();
+    s.restore_pending = l.is_some();
+    s.original_value = l.map(|l| l.before.value.clone());
+    Ok(())
 }
 pub fn status() -> Result<MimoPolicyStatus, String> {
-    let mut s = STATUS.lock().clone();
-    s.enabled = enabled()?;
-    s.restore_pending = lease()?.is_some();
-    Ok(s)
+    // Memory-only readback: never block read status on registry flush, WMI
+    // discovery or the write gate. The worker exposes pending vs verified.
+    Ok(STATUS.lock().clone())
 }
 pub fn signal() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 pub fn opt_in(expected: bool, next: bool) -> Result<MimoPolicyStatus, String> {
-    let _gate = WRITE_GATE.lock();
+    let _gate = WRITE_GATE.try_lock_for(Duration::from_secs(2)).ok_or("MIMO 策略正在处理（本次未执行）")?;
     if enabled()? != expected {
         return Err("MIMO 策略已变化，请重新读取".into());
     }
@@ -87,8 +93,17 @@ pub fn opt_in(expected: bool, next: bool) -> Result<MimoPolicyStatus, String> {
     if next && !STATUS.lock().supported {
         return Err("当前未确认唯一受支持的 AX210".into());
     }
-    save(INTENT, &u32::from(next))?;
-    STATUS.lock().message = "设置已保存，等待后台回读确认".into();
+    STATUS.lock().message = "正在保存设置（尚未确认）".into();
+    if let Err(e) = save(INTENT, &u32::from(next)) {
+        STATUS.lock().message = format!("策略保存结果未知，等待后台重新读取：{e}");
+        signal();
+        return Err(format!("策略保存未确认，请刷新核对：{e}"));
+    }
+    {
+        let mut s = STATUS.lock();
+        s.enabled = next;
+        s.message = "设置已保存，等待后台回读确认".into();
+    }
     signal();
     status()
 }
@@ -97,6 +112,7 @@ pub fn retry_restore() -> Result<MimoPolicyStatus, String> {
         return Err("仅在关闭策略后恢复原值".into());
     }
     RETRY.store(true, Ordering::Release);
+    STATUS.lock().message = "恢复请求已登记，等待后台回读确认".into();
     signal();
     status()
 }
@@ -168,6 +184,13 @@ fn reconcile(
     stopping: bool,
 ) -> Result<(), String> {
     let mut l = lease()?;
+    {
+        let mut s = STATUS.lock();
+        s.restore_pending = l.is_some();
+        s.original_value = l.as_ref().map(|l| l.before.value.clone());
+        s.registry_value = None;
+        s.message = "正在查询网卡，尚未确认配置".into();
+    }
     let r = native::read()?;
     if explicit_retry && !enabled {
         if let Some(l) = &mut l {
@@ -302,12 +325,18 @@ pub fn run(stop: &AtomicBool, restore_on_stop: &AtomicBool) {
             stable = Some((source, generation));
             since = Instant::now();
         }
-        if since.elapsed() >= Duration::from_secs(3) {
-            let intent = enabled();
-            let enabled = intent.as_ref().ok().copied();
-            let key = (stable, enabled);
-            if previous != Some(key) {
-                previous = Some(key);
+        if since.elapsed() >= Duration::from_secs(3) && previous != stable {
+            // No repeated disk or CIM reads on a stable power source. Read the
+            // persisted intent only once per debounced transition or signal.
+            // A concurrent short registry transaction may still be active;
+            // defer this read without reporting false status.
+            let intent = if let Some(_gate) = WRITE_GATE.try_lock() {
+                let intent = enabled();
+                if let Ok(value) = intent.as_ref() { STATUS.lock().enabled = *value; }
+                Some(intent)
+            } else { None };
+            if let Some(intent) = intent {
+                previous = stable;
                 let retry = RETRY.swap(false, Ordering::AcqRel);
                 let result = intent.and_then(|enabled| reconcile(source, enabled, retry, false));
                 if let Err(e) = result {

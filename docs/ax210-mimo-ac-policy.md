@@ -52,3 +52,36 @@ Source references:
 6. Verify update/uninstall restores the original or blocks when restoration is
    not confirmed. Do not claim installation or physical performance without
    executing these steps.
+
+## Service transport contention follow-up
+
+The original 0.10.1 candidate used a single pipe instance for every hardware
+request. A client that collided before sending received Windows error 231
+(`ERROR_PIPE_BUSY`), although the authenticated service remained running.
+The Windows report observed this for both MIMO and battery reads; no policy
+write was confirmed and the original registry value remained unchanged.
+
+The service now reserves six fixed channels: legacy/control, full status,
+telemetry, battery-only status, MIMO status and MIMO control. Each retains the
+same protected DACL, first-instance flag, remote-client rejection, active-user
+session and installed-process identity checks. Dedicated routes reject actions
+of the wrong type. The original channel remains compatible with its existing
+request protocol; the updated client chooses the dedicated route. A new client
+requires the matching updated service; no automatic fallback is attempted.
+
+A busy **open** waits up to four seconds through WaitNamedPipeW, with short
+bounded retries before sending. The server PID is verified before exactly one
+message write. An incomplete send or missing/invalid readback is explicitly an
+unknown result, never replayed automatically. The board's CAS sequences remain
+serialized with a fair handoff; telemetry can wait at most 100 ms for the board
+gate and explicit operations at most eight seconds. The battery-only query
+does not collect unrelated WMI mode/fan samples. MIMO status is a memory-only
+snapshot and NetAdapter reconciliation runs off the IPC and board lanes. The
+desktop cache no longer holds a lock during unrelated roundtrips.
+
+Non-destructive tests on Windows: run `cargo test --locked --manifest-path
+src-tauri/Cargo.toml -p openrevo-hardware`. Tests create uniquely named local
+test pipes, use fake dispatch closures (no physical hardware), check real 231
+contention, separate channel progression, exactly-once dispatch, unknown
+disconnection, and the serialized board gate. Cross-compiling these tests
+checks types but is not a substitute for executing them on Windows.
