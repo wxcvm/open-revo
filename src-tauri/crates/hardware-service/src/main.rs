@@ -24,16 +24,29 @@ macro_rules! log_debug { ($target:expr,$($arg:tt)*)=>{let _=format_args!($($arg)
 #[path = "../../../src/hal/service.rs"]
 mod hal;
 
+mod mimo_policy;
+mod mimo_native;
+mod mimo_service;
+
 static STOP: AtomicBool = AtomicBool::new(false);
+static RESTORE_ON_STOP: AtomicBool = AtomicBool::new(false);
 unsafe extern "system" fn control(
     code: u32,
-    _: u32,
+    event: u32,
     _: *mut std::ffi::c_void,
     _: *mut std::ffi::c_void,
 ) -> u32 {
     match code {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => STOP.store(true, Ordering::Release),
+        SERVICE_CONTROL_STOP => {
+            RESTORE_ON_STOP.store(true, Ordering::Release);
+            STOP.store(true, Ordering::Release);
+        }
+        SERVICE_CONTROL_SHUTDOWN => STOP.store(true, Ordering::Release),
         SERVICE_CONTROL_INTERROGATE => {}
+        SERVICE_CONTROL_POWEREVENT => {
+            // Resume / power source events only. Worker debounces and independently reads ACLineStatus.
+            if matches!(event, 0x0007 | 0x0012) { mimo_service::signal(); }
+        }
         _ => return ERROR_CALL_NOT_IMPLEMENTED,
     }
     0
@@ -169,11 +182,12 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
             dwServiceType: SERVICE_WIN32_OWN_PROCESS,
             dwCurrentState: state,
             dwControlsAccepted: if state == SERVICE_RUNNING {
-                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT
             } else {
                 0
             },
             dwWin32ExitCode: code,
+            dwWaitHint: if state == SERVICE_STOP_PENDING { 30_000 } else { 0 },
             ..Default::default()
         };
         SetServiceStatus(status, &s)
@@ -186,10 +200,11 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         }
     };
     report(SERVICE_RUNNING, 0);
+    let mimo = hal::mimo_board_supported().then(|| std::thread::spawn(|| mimo_service::run(&STOP, &RESTORE_ON_STOP)));
     while !STOP.load(Ordering::Acquire) {
         if connected(pipe.0) {
             if approved_client(pipe.0) {
-                handle(pipe.0, hal::execute)
+                handle(pipe.0, dispatch)
             }
             DisconnectNamedPipe(pipe.0);
         } else {
@@ -200,8 +215,34 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         }
     }
     drop(pipe);
+    if let Some(worker) = mimo {
+        // Keep SCM informed and bound the service shutdown wait. The durable
+        // journal survives termination and the installer checks it before removal.
+        report(SERVICE_STOP_PENDING, 0);
+        let end = Instant::now() + Duration::from_secs(25);
+        while !worker.is_finished() && Instant::now() < end {
+            sleep(Duration::from_millis(100));
+        }
+        if worker.is_finished() { let _ = worker.join(); }
+    }
     report(SERVICE_STOPPED, 0);
 }
+fn dispatch(action: Action) -> Reply {
+    let state = match action {
+        Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => {
+            if !hal::mimo_board_supported() { return Err("当前主板未启用此服务策略".into()); }
+            match action {
+                Action::MimoStatus {} => mimo_service::status(),
+                Action::MimoOptIn { expected, enabled } => mimo_service::opt_in(expected, enabled),
+                Action::MimoRetryRestore {} => mimo_service::retry_restore(),
+                _ => unreachable!(),
+            }?
+        }
+        _ => return hal::execute(action),
+    };
+    Ok(openrevo_hardware::Snapshot { mimo: Some(state), ..Default::default() })
+}
+
 fn main() {
     let table = [
         SERVICE_TABLE_ENTRYW {

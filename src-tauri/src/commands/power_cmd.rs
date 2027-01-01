@@ -875,3 +875,20 @@ mod tests {
         assert_eq!(parsed.power_mode_battery, 2); // defaulted
     }
 }
+
+
+/// Typed network policy only, through the installed, authenticated SCM service.
+#[tauri::command]
+pub async fn ax210_mimo_policy(window: tauri::WebviewWindow, action: openrevo_hardware::Action)
+    -> Result<openrevo_hardware::MimoPolicyStatus, String> {
+    crate::system::manager::authorize(&window, true)?;
+    if !crate::system::desktop_session::standard_panel() { return Err("仅在标准面板使用 AX210 策略服务".into()); }
+    if !matches!(action, openrevo_hardware::Action::MimoStatus {}
+        | openrevo_hardware::Action::MimoOptIn { .. }
+        | openrevo_hardware::Action::MimoRetryRestore {}) {
+        return Err("不是 AX210 MIMO 策略命令".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        openrevo_hardware::request(action)?.mimo.ok_or("当前服务版本不支持 AX210 MIMO 策略".into())
+    }).await.map_err(|e| e.to_string())?
+}
