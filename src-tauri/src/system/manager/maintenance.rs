@@ -61,6 +61,10 @@ pub(super) fn protection() -> win::Outcome<Value> {
     request("protection", Value::Null, Duration::from_secs(18))
 }
 
+pub(super) fn protection_probe() -> win::Outcome<Value> {
+    request("protection_probe", Value::Null, Duration::from_secs(18))
+}
+
 pub(super) fn status(lane: Lane) -> Option<Job> {
     jobs().lock().get(&lane).cloned()
 }

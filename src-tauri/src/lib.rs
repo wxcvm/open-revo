@@ -70,6 +70,12 @@ impl openrevo_core::CoreEventSink for TauriEventSink {
 }
 
 pub fn run() {
+    if let Some(code) = crate::hal::adlx::service::probe_helper_entry() {
+        std::process::exit(code);
+    }
+    if let Some(code) = system::manager::protection_switch::helper_entry() {
+        std::process::exit(code);
+    }
     if let Some(code) = system::manager::desktop_uninstaller_helper() {
         std::process::exit(code);
     }
@@ -143,6 +149,8 @@ fn run_hardware() {
             crate::system::manager::taskmgr_guard::set_taskmgr_guard_enabled,
             crate::system::manager::taskmgr_guard::check_taskmgr_guard,
             crate::system::manager::manager_protection,
+            crate::system::manager::manager_protection_switch_state,
+            crate::system::manager::manager_protection_switch_apply,
             crate::system::manager::manager_maintenance_status,
             crate::system::manager::manager_maintenance_start,
             crate::system::manager::manager_uninstall_readback,

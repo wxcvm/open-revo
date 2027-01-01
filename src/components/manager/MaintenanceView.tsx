@@ -3,6 +3,7 @@ import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { bytes } from '../monitor/ResourceChart';
 import { manager, dateTime, textError } from './api';
 import type { InstallResult, MaintenanceJob, MaintenanceLane, MaintenanceRequest, Protection, ProtectionResult, ShellPage, UpdateCatalog } from './api';
+import { ProtectionSwitchPanel } from './ProtectionSwitchPanel';
 
 export function useMaintenance<T>(lane: MaintenanceLane) {
   const [job, setJob] = useState<MaintenanceJob<T> | null>();
@@ -80,7 +81,7 @@ const installText: Record<string, string> = {
   installed: 'Windows 报告已安装', partial: '完成但有错误', failed: '未安装', not_downloaded: '下载未完成',
 };
 
-function DefenderPanel({ open }: { open: (page: ShellPage) => void }) {
+function DefenderPanel({ open, revision = 0 }: { open: (page: ShellPage) => void; revision?: number }) {
   const task = useMaintenance<ProtectionResult>('protection');
   const [info, setInfo] = useState<Protection>();
   const [issue, setIssue] = useState('');
@@ -109,6 +110,9 @@ function DefenderPanel({ open }: { open: (page: ShellPage) => void }) {
   useEffect(() => {
     if (task.job?.state === 'complete') void refresh();
   }, [task.job?.finished_ms, task.job?.state, refresh]);
+  useEffect(() => {
+    if (revision > 0) void refresh();
+  }, [revision, refresh]);
   const result = task.job?.result;
   const requestTime = result?.requested_ms;
   const start = result?.scan_type === 'FullScan' ? info?.full_start_ms : info?.quick_start_ms;
@@ -190,5 +194,10 @@ function UpdatePanel({ open }: { open: (page: ShellPage) => void }) {
 }
 
 export function MaintenanceView({ open }: { open: (page: ShellPage) => void }) {
-  return <div className="manager-stack"><DefenderPanel open={open} /><UpdatePanel open={open} /></div>;
+  const [protectionRevision, setProtectionRevision] = useState(0);
+  return <div className="manager-stack">
+    <DefenderPanel open={open} revision={protectionRevision} />
+    <ProtectionSwitchPanel onChanged={() => setProtectionRevision(value => value + 1)} />
+    <UpdatePanel open={open} />
+  </div>;
 }

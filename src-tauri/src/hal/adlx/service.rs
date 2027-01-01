@@ -13,6 +13,10 @@
 //! The session ledger (settings this app changed plus their pre-change values) lives on that thread
 //! too, so it survives across commands without keeping any driver handle in the UI layer.
 
+use std::io::Read;
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -41,6 +45,86 @@ struct AdlxWorker {
 }
 
 static WORKER: OnceLock<AdlxWorker> = OnceLock::new();
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PROBE_FLAG: &str = "--openrevo-adlx-probe";
+static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Helper-process entry for one ADLX probe. The process exits immediately after reporting,
+/// so driver threads left behind by a failed initialization die with the helper instead of
+/// accumulating in the UI process.
+pub fn probe_helper_entry() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(PROBE_FLAG)) {
+        return None;
+    }
+    if args.next().is_some() {
+        return Some(2);
+    }
+    match AdlxSession::open() {
+        Ok(session) => {
+            println!("{}", session.version());
+            drop(session);
+            Some(0)
+        }
+        Err(reason) => {
+            println!("{reason}");
+            Some(2)
+        }
+    }
+}
+
+fn probe_supported() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| format!("无法定位 OpenRevo 程序：{error}"))?;
+    let is_app = exe.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("open-revo.exe"));
+    if !is_app {
+        // Tests and diagnostic examples keep the direct path; they do not host the Tauri app.
+        return AdlxSession::open().map(|_| ());
+    }
+    let mut child = Command::new(&exe)
+        .arg(PROBE_FLAG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|error| format!("无法启动 ADLX 探测进程：{error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("ADLX 探测进程超时".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("无法读取 ADLX 探测结果：{error}"));
+            }
+        }
+    };
+    let mut output = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(4096).read_to_string(&mut output);
+    }
+    if status.success() {
+        Ok(())
+    } else {
+        let detail = output.trim();
+        Err(if detail.is_empty() {
+            format!("ADLX 探测进程退出码 {:?}", status.code())
+        } else {
+            format!("ADLX 探测：{detail}")
+        })
+    }
+}
+
+fn adlx_support() -> Result<(), String> {
+    static SUPPORT: OnceLock<Result<(), String>> = OnceLock::new();
+    SUPPORT.get_or_init(probe_supported).clone()
+}
 
 fn worker() -> &'static AdlxWorker {
     WORKER.get_or_init(|| {
@@ -59,7 +143,7 @@ fn adlx_thread_main(rx: Receiver<Request>) {
     let mut session: Option<AdlxSession> = None;
     let mut ledger = Ledger::new();
     let mut last_error = session_error();
-    let mut retry_after = Instant::now();
+    let mut unavailable: Option<String> = None;
 
     while let Ok(request) = rx.recv() {
         if Instant::now() >= request.deadline {
@@ -68,21 +152,34 @@ fn adlx_thread_main(rx: Receiver<Request>) {
         let job = request.job;
         if let Job::Shutdown(reply) = job {
             drop(session.take());
+            SESSION_ACTIVE.store(false, Ordering::Release);
             let _ = reply.send(());
             break;
         }
-        // Lazily open once; a failure is retried on the next request (the driver may appear later,
-        // e.g. after a driver update) and reported honestly in the meantime.
-        if session.is_none() && Instant::now() >= retry_after {
-            session = match AdlxSession::open() {
-                Ok(s) => Some(s),
+        // Probe and initialize once per process. Failed ADLX initialization leaves AMD
+        // atiadlxx.dll worker threads behind on some drivers (e.g. Radeon 880M reporting no
+        // GPU); retrying every 10 seconds accumulated hundreds of them and later crashed the
+        // process inside atiadlxx.dll. The probe runs in a short-lived helper process, and a
+        // failed result is sticky until OpenRevo restarts.
+        if session.is_none() && unavailable.is_none() {
+            match adlx_support() {
+                Ok(()) => match AdlxSession::open() {
+                    Ok(s) => {
+                        SESSION_ACTIVE.store(true, Ordering::Release);
+                        session = Some(s);
+                    }
+                    Err(reason) => {
+                        log_adlx_unavailable(&reason);
+                        last_error = reason.clone();
+                        unavailable = Some(reason);
+                    }
+                },
                 Err(reason) => {
                     log_adlx_unavailable(&reason);
-                    last_error = reason;
-                    retry_after = Instant::now() + Duration::from_secs(10);
-                    None
+                    last_error = reason.clone();
+                    unavailable = Some(reason);
                 }
-            };
+            }
         }
 
         match job {
@@ -242,6 +339,11 @@ pub fn cached_metrics(name: &str) -> Option<super::metrics::DriverMetrics> {
     if !name.to_ascii_lowercase().contains("radeon") {
         return None;
     }
+    // Optional telemetry enrichment must never initialize ADLX by itself. Only an explicit
+    // graphics-panel request may open a session; polling reuses metrics from that session.
+    if !SESSION_ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
     static REQUEST: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
     let mut request = REQUEST.lock();
     if request.map_or(true, |at| at.elapsed() >= Duration::from_secs(1)) {
@@ -259,4 +361,16 @@ pub fn cached_metrics(name: &str) -> Option<super::metrics::DriverMetrics> {
             at.elapsed() < Duration::from_secs(5) && m.gpu_name.eq_ignore_ascii_case(name)
         })
         .map(|(_, m)| m.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_never_initializes_adlx_without_an_explicit_session() {
+        assert!(!SESSION_ACTIVE.load(Ordering::Acquire));
+        assert!(cached_metrics("AMD Radeon(TM) 880M Graphics").is_none());
+        assert!(WORKER.get().is_none());
+    }
 }
