@@ -5,6 +5,7 @@ mod desktop_apps;
 mod inventory;
 pub(crate) mod hardware_overview;
 mod maintenance;
+pub(crate) mod protection_switch;
 mod popups;
 mod quick_controls;
 mod smart;
@@ -352,6 +353,21 @@ pub(crate) fn release_session_features() {
 pub(crate) async fn manager_protection(window: WebviewWindow) -> Result<serde_json::Value, String> {
     authorize(&window, true)?;
     blocking(maintenance::protection).await
+}
+#[tauri::command]
+pub(crate) async fn manager_protection_switch_state(
+    window: WebviewWindow,
+) -> Result<protection_switch::SwitchState, String> {
+    authorize(&window, true)?;
+    blocking(protection_switch::read_state).await
+}
+#[tauri::command]
+pub(crate) async fn manager_protection_switch_apply(
+    window: WebviewWindow,
+    action: protection_switch::SwitchAction,
+) -> Result<protection_switch::SwitchOutcome, String> {
+    let owner = authorize(&window, true)?;
+    blocking(move || protection_switch::execute(owner, action)).await
 }
 #[tauri::command]
 pub(crate) fn manager_maintenance_status(

@@ -101,6 +101,22 @@ export type Protection = {
   threats: { name: string; id: string; executed: boolean }[] | null; warning: string | null;
 };
 export type ProtectionResult = { accepted?: boolean; scan_type?: 'QuickScan' | 'FullScan'; requested_ms?: number; before?: string; after?: string };
+export type ProtectionSwitchStatus = 'disabled' | 'realtime_off' | 'pending_effect' | 'partial' | 'external_off' | 'enabled' | 'unknown';
+export type ProtectionSwitchState = {
+  supported: boolean; elevated: boolean; tamper_protected: boolean | null;
+  antivirus_enabled: boolean | null; realtime_enabled: boolean | null; windefend_running: boolean | null;
+  running_mode: string | null;
+  policy_antivirus: boolean; policy_realtime: boolean; policy_configured: boolean;
+  services: { name: string; exists: boolean; start: number | null; original_start: number | null }[];
+  services_disabled: boolean; managed: boolean; backup_present: boolean; backup_ms: number | null;
+  status: ProtectionSwitchStatus; reboot_required: boolean; problem: string | null; checked_ms: number;
+};
+export type ProtectionSwitchAction = 'disable' | 'restore';
+export type ProtectionSwitchOutcome = {
+  action: ProtectionSwitchAction; changed: string[]; warnings: string[]; verified: boolean;
+  reboot_required: boolean; fallback_used: boolean; state: ProtectionSwitchState;
+};
+
 export type UpdateCatalog = {
   total: number; code: number; warning_count: number;
   rows: { key: string; title: string; kb: string[]; max_bytes: number; downloaded: boolean; installable: boolean; block: string }[];
@@ -148,6 +164,8 @@ export const manager = {
   health: () => invoke<Health>('manager_health'),
   connection: () => invoke<Connection>('manager_connection'),
   protection: () => invoke<Protection>('manager_protection'),
+  protectionSwitchState: () => invoke<ProtectionSwitchState>('manager_protection_switch_state'),
+  applyProtectionSwitch: (action: ProtectionSwitchAction) => invoke<ProtectionSwitchOutcome>('manager_protection_switch_apply', { action }),
   maintenance: <T>(lane: MaintenanceLane) => invoke<MaintenanceJob<T> | null>('manager_maintenance_status', { lane }),
   startMaintenance: <T>(action: MaintenanceRequest) => invoke<MaintenanceJob<T>>('manager_maintenance_start', { action }),
   uninstallReadback: (id: number) => invoke<MaintenanceJob<RemovalResult>>('manager_uninstall_readback', { id }),

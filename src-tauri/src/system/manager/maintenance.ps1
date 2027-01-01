@@ -64,6 +64,27 @@ switch ($env:OPENREVO_MANAGER_OPERATION) {
             threats = $visibleThreats; warning = $warning
         }
     }
+    'protection_probe' {
+        $probe = @{
+            available = $false; antivirus_enabled = $null; realtime_enabled = $null
+            tamper_protected = $null; windefend_running = $null; running_mode = $null; error = $null
+        }
+        try {
+            $service = Get-Service -Name WinDefend -ErrorAction SilentlyContinue
+            if ($null -ne $service) { $probe.windefend_running = [bool]($service.Status -eq 'Running') }
+        } catch { }
+        try {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            if ($status) {
+                $probe.available = $true
+                $probe.antivirus_enabled = [bool]$status.AntivirusEnabled
+                $probe.realtime_enabled = [bool]$status.RealTimeProtectionEnabled
+                $probe.running_mode = [string]$status.AMRunningMode
+                if ($status.PSObject.Properties.Name -contains 'IsTamperProtected') { $probe.tamper_protected = [bool]$status.IsTamperProtected }
+            } else { $probe.error = 'Microsoft Defender has not returned status' }
+        } catch { $probe.error = $_.Exception.Message }
+        $result = $probe
+    }
     'scan' {
         $type = if ($request.full -eq $true) { 'FullScan' } else { 'QuickScan' }
         $requested = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
