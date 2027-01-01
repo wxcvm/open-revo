@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::OpenOptions,
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -10,9 +10,10 @@ use std::{
 use windows_sys::{
     core::w,
     Win32::{
+        Foundation::{GetLastError, ERROR_SEM_TIMEOUT},
         Storage::FileSystem::SECURITY_SQOS_PRESENT,
         System::{
-            Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe},
+            Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW},
             Services::*,
         },
     },
@@ -20,11 +21,48 @@ use windows_sys::{
 
 pub const PIPE: &str = r"\\.\pipe\OpenRevo.Hardware.v1";
 pub const MAX_REPLY: usize = 4096;
+mod pipe_acquire;
+
+// Six fixed names reserve a connection for each independent kind of work.
+// Each has exactly the existing protected ACL and one server instance. The
+// original name remains for old clients; all new clients select a typed lane.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Lane { LegacyControl, FullStatus, Telemetry, BatteryStatus, MimoStatus, MimoControl }
+impl Lane {
+    pub const ALL: [Self; 6] = [
+        Self::LegacyControl, Self::FullStatus, Self::Telemetry, Self::BatteryStatus,
+        Self::MimoStatus, Self::MimoControl,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LegacyControl => PIPE,
+            Self::FullStatus => r"\\.\pipe\OpenRevo.Hardware.v1.Status",
+            Self::Telemetry => r"\\.\pipe\OpenRevo.Hardware.v1.Telemetry",
+            Self::BatteryStatus => r"\\.\pipe\OpenRevo.Hardware.v1.BatteryStatus",
+            Self::MimoStatus => r"\\.\pipe\OpenRevo.Hardware.v1.MimoStatus",
+            Self::MimoControl => r"\\.\pipe\OpenRevo.Hardware.v1.MimoControl",
+        }
+    }
+    pub fn for_action(action: Action) -> Self {
+        match action {
+            Action::Status {} => Self::FullStatus,
+            Action::Telemetry {} => Self::Telemetry,
+            Action::ChargeStatus {} => Self::BatteryStatus,
+            Action::MimoStatus {} => Self::MimoStatus,
+            Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => Self::MimoControl,
+            _ => Self::LegacyControl,
+        }
+    }
+    pub fn accepts(self, action: Action) -> bool {
+        self == Self::LegacyControl || self == Self::for_action(action)
+    }
+}
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Status {},
     Telemetry {},
+    ChargeStatus {},
     MimoStatus {},
     MimoOptIn { expected: bool, enabled: bool },
     MimoRetryRestore {},
@@ -48,6 +86,7 @@ impl Action {
         match self {
             Self::Status {}
             | Self::Telemetry {}
+            | Self::ChargeStatus {}
             | Self::MimoStatus {}
             | Self::MimoOptIn { .. }
             | Self::MimoRetryRestore {}
@@ -122,27 +161,42 @@ fn service_pid() -> Option<u32> {
 pub fn request(action: Action) -> Reply {
     let data = serde_json::to_vec(&action.validate()?).map_err(|e| e.to_string())?;
     let pid =
-        service_pid().ok_or("未连接硬件服务。请使用全机安装版并检查 OpenRevoHardware 服务。")?;
-    exchange(PIPE, pid, &data)
+        service_pid().ok_or("未连接硬件服务（请求未发送）。请使用全机安装版并检查 OpenRevoHardware 服务。")?;
+    exchange(Lane::for_action(action).name(), pid, &data)
 }
 
 #[doc(hidden)]
 pub fn exchange(name: &str, pid: u32, data: &[u8]) -> Reply {
-    let mut pipe = OpenOptions::new()
-        // FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE; not FILE_CREATE_PIPE_INSTANCE.
-        .read(true)
-        .write(true)
-        .access_mode(0x100083)
-        .security_qos_flags(SECURITY_SQOS_PRESENT)
-        .open(name)
-        .map_err(|e| format!("硬件服务暂不可用：{e}"))?;
+    if data.len() > 512 { return Err("请求过长（未发送）".into()); }
+    let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
+    let mut pipe = pipe_acquire::acquire(pipe_acquire::OPEN_BUDGET, || {
+        OpenOptions::new()
+            // FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE; not FILE_CREATE_PIPE_INSTANCE.
+            .read(true)
+            .write(true)
+            .access_mode(0x100083)
+            .security_qos_flags(SECURITY_SQOS_PRESENT)
+            .open(name)
+    }, |wait| {
+        // The deadline covers only obtaining an unused connection. This does
+        // not send an action and is not retried for identity/permission errors.
+        let millis = wait.as_millis().max(1) as u32;
+        if unsafe { WaitNamedPipeW(wide.as_ptr(), millis) } != 0 {
+            return Ok(());
+        }
+        let code = unsafe { GetLastError() };
+        if code == ERROR_SEM_TIMEOUT { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
+    }).map_err(|e| format!("硬件服务连接失败（请求未发送）：{e}"))?;
     let mut actual = 0;
     if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut actual) } == 0
         || actual != pid
     {
-        return Err("硬件服务身份未确认".into());
+        return Err("硬件服务身份未确认（请求未发送）".into());
     }
-    pipe.write_all(data).map_err(|e| e.to_string())?;
+    // One message, one attempt. A failed/partial write may already have
+    // reached the service. Never reopen or replay after this boundary.
+    let sent = pipe.write(data).map_err(|e| format!("服务发送失败，结果未知，请刷新核对：{e}"))?;
+    if sent != data.len() { return Err("服务发送不完整，结果未知，请刷新核对".into()); }
     let timeout = Instant::now() + Duration::from_secs(24);
     loop {
         let mut available = 0;
@@ -161,12 +215,12 @@ pub fn exchange(name: &str, pid: u32, data: &[u8]) -> Reply {
         }
         if available > 0 {
             if available as usize > MAX_REPLY {
-                return Err("服务回执过长".into());
+                return Err("服务回执过长，结果未知，请刷新核对".into());
             }
             let mut buf = vec![0; available as usize];
-            pipe.read_exact(&mut buf).map_err(|e| e.to_string())?;
-            let _ = pipe.write_all(b"K");
-            return serde_json::from_slice::<Reply>(&buf).map_err(|e| e.to_string())?;
+            pipe.read_exact(&mut buf).map_err(|e| format!("服务回执读取失败，结果未知，请刷新核对：{e}"))?;
+            let _ = pipe.write(b"K"); // acknowledgement only; not an action
+            return serde_json::from_slice::<Reply>(&buf).map_err(|e| format!("服务回执解析失败，结果未知，请刷新核对：{e}"))?;
         }
         if Instant::now() >= timeout {
             return Err("硬件服务超时，结果未知，请刷新核对".into());
@@ -177,6 +231,25 @@ pub fn exchange(name: &str, pid: u32, data: &[u8]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dedicated_lanes_are_fixed_unique_and_typed() {
+        use std::collections::BTreeSet;
+        let names: BTreeSet<_> = Lane::ALL.iter().map(|lane| lane.name()).collect();
+        assert_eq!(names.len(), Lane::ALL.len());
+        assert!(names.iter().all(|name| name.starts_with(PIPE)));
+        for action in [
+            Action::Status {}, Action::Telemetry {}, Action::ChargeStatus {},
+            Action::MimoStatus {}, Action::MimoOptIn { expected: false, enabled: true },
+            Action::MimoRetryRestore {}, Action::Mode { expected: 2, value: 3 },
+            Action::Charge { enabled: 1, first: 80, second: 100, limit: 60 },
+        ] {
+            let expected = Lane::for_action(action);
+            for lane in Lane::ALL {
+                assert_eq!(lane.accepts(action), lane == expected || lane == Lane::LegacyControl);
+            }
+        }
+    }
+
     #[test]
     fn strict_protocol() {
         for raw in [
@@ -201,6 +274,7 @@ mod tests {
         for a in [
             Action::Status {},
             Action::MimoStatus {},
+            Action::ChargeStatus {},
             Action::MimoOptIn { expected: false, enabled: true },
             Action::MimoRetryRestore {},
             Action::Mode {

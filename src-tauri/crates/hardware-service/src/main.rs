@@ -1,5 +1,6 @@
 //! Standalone SCM process. No GUI or command line dispatch.
-use openrevo_hardware::{Action, Reply, MAX_REPLY, PIPE};
+use openrevo_hardware::{Action, Lane, Reply, MAX_REPLY};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering},
@@ -60,7 +61,13 @@ impl Drop for Handle {
     }
 }
 
-fn pipe(name: &str) -> Result<Handle, u32> {
+// OwnedHandle is thread-transferable and closes the single kernel handle.
+// Unlike a raw HANDLE wrapper, moving a server pipe needs no unsafe Send impl.
+struct ServerPipe(OwnedHandle);
+impl ServerPipe {
+    fn raw(&self) -> HANDLE { self.0.as_raw_handle() }
+}
+fn pipe(name: &str) -> Result<ServerPipe, u32> {
     let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let mut descriptor = null_mut();
@@ -100,7 +107,7 @@ fn pipe(name: &str) -> Result<Handle, u32> {
         if h == INVALID_HANDLE_VALUE {
             Err(error)
         } else {
-            Ok(Handle(h))
+            Ok(ServerPipe(OwnedHandle::from_raw_handle(h)))
         }
     }
 }
@@ -192,41 +199,92 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         };
         SetServiceStatus(status, &s)
     };
-    let pipe = match pipe(PIPE) {
-        Ok(p) => p,
-        Err(code) => {
-            report(SERVICE_STOPPED, code);
-            return;
-        }
-    };
-    report(SERVICE_RUNNING, 0);
-    let mimo = hal::mimo_board_supported().then(|| std::thread::spawn(|| mimo_service::run(&STOP, &RESTORE_ON_STOP)));
-    while !STOP.load(Ordering::Acquire) {
-        if connected(pipe.0) {
-            if approved_client(pipe.0) {
-                handle(pipe.0, dispatch)
+    // Reserve every protected lane before declaring the service running. A
+    // failure closes the already-open instances; never silently use a less
+    // protected pipe or allow one task to occupy the entire service.
+    let mut channels = Vec::new();
+    for lane in Lane::ALL {
+        match pipe(lane.name()) {
+            Ok(p) => channels.push((lane, p)),
+            Err(code) => {
+                report(SERVICE_STOPPED, code);
+                return;
             }
-            DisconnectNamedPipe(pipe.0);
-        } else {
-            if GetLastError() == ERROR_NO_DATA {
-                DisconnectNamedPipe(pipe.0);
-            }
-            sleep(Duration::from_millis(180));
         }
     }
-    drop(pipe);
-    if let Some(worker) = mimo {
-        // Keep SCM informed and bound the service shutdown wait. The durable
-        // journal survives termination and the installer checks it before removal.
-        report(SERVICE_STOP_PENDING, 0);
-        let end = Instant::now() + Duration::from_secs(25);
-        while !worker.is_finished() && Instant::now() < end {
-            sleep(Duration::from_millis(100));
+    let mut workers = Vec::new();
+    for (lane, pipe) in channels {
+        match std::thread::Builder::new().name(format!("hardware-pipe-{lane:?}"))
+            .spawn(move || listen(lane, pipe)) {
+            Ok(worker) => workers.push(worker),
+            Err(_) => {
+                STOP.store(true, Ordering::Release);
+                for worker in workers { let _ = worker.join(); }
+                report(SERVICE_STOPPED, ERROR_NOT_ENOUGH_MEMORY);
+                return;
+            }
         }
+    }
+    let mimo = hal::mimo_board_supported().then(|| std::thread::spawn(|| mimo_service::run(&STOP, &RESTORE_ON_STOP)));
+    report(SERVICE_RUNNING, 0);
+    while !STOP.load(Ordering::Acquire) { sleep(Duration::from_millis(100)); }
+    if let Some(worker) = mimo { workers.push(worker); }
+    // Keep the old bounded SCM shutdown contract for all listener/worker
+    // threads. The journal still blocks removal on unresolved MIMO ownership.
+    report(SERVICE_STOP_PENDING, 0);
+    let end = Instant::now() + Duration::from_secs(25);
+    while workers.iter().any(|w| !w.is_finished()) && Instant::now() < end {
+        sleep(Duration::from_millis(100));
+    }
+    for worker in workers {
         if worker.is_finished() { let _ = worker.join(); }
     }
     report(SERVICE_STOPPED, 0);
 }
+fn listen(lane: Lane, pipe: ServerPipe) {
+    let h = pipe.raw();
+    while !STOP.load(Ordering::Acquire) {
+        if connected(h) {
+            if approved_client(h) {
+                handle(h, |action| dispatch_lane(lane, action));
+            }
+            unsafe { DisconnectNamedPipe(h); }
+        } else {
+            if unsafe { GetLastError() } == ERROR_NO_DATA {
+                unsafe { DisconnectNamedPipe(h); }
+            }
+            sleep(Duration::from_millis(50));
+        }
+    }
+}
+static FIRMWARE_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+fn dispatch_lane(lane: Lane, action: Action) -> Reply {
+    dispatch_with(lane, action, dispatch)
+}
+fn dispatch_with(lane: Lane, action: Action, execute: impl FnOnce(Action) -> Reply) -> Reply {
+    let action = action.validate()?;
+    if !lane.accepts(action) {
+        return Err("请求与专用服务通道不匹配（未执行）".into());
+    }
+    if matches!(action, Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {}) {
+        // NetAdapter policy never holds the firmware lock. Its slow WMI call
+        // already runs on an independent worker, not on any IPC listener.
+        return execute(action);
+    }
+    // The physical board operations stay serialized, including the CAS checks
+    // and final readback. Telemetry is opportunistic and cannot queue-jump
+    // a requested control/battery action. Explicit calls have a bounded wait
+    // and get the next fair handoff, not a retry after an unknown write.
+    let wait = if matches!(action, Action::Telemetry {}) {
+        Duration::from_millis(100)
+    } else { Duration::from_secs(8) };
+    let guard = FIRMWARE_GATE.try_lock_for(wait)
+        .ok_or("固件控制正在处理其他请求（本次未执行，请刷新）")?;
+    let result = execute(action);
+    parking_lot::MutexGuard::unlock_fair(guard);
+    result
+}
+
 fn dispatch(action: Action) -> Reply {
     let state = match action {
         Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => {
@@ -259,24 +317,143 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::{mpsc, atomic::AtomicUsize}, fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    static TEST_PIPE: AtomicUsize = AtomicUsize::new(0);
+    fn test_name() -> String {
+        format!("{}.test.{}.{}", openrevo_hardware::PIPE, std::process::id(), TEST_PIPE.fetch_add(1, Ordering::Relaxed))
+    }
+    fn connect_test(server: &ServerPipe) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !connected(server.raw()) {
+            assert!(Instant::now() < end, "test client did not connect");
+            sleep(Duration::from_millis(10));
+        }
+    }
+    fn start_test(name: &str, action: Action) -> std::thread::JoinHandle<Reply> {
+        let name = name.to_owned();
+        std::thread::spawn(move || {
+            let input = serde_json::to_vec(&action).unwrap();
+            openrevo_hardware::exchange(&name, std::process::id(), &input)
+        })
+    }
+    fn fake(mode: u8) -> Reply {
+        Ok(openrevo_hardware::Snapshot { mode: Some(mode), ..Default::default() })
+    }
+    #[test]
+    fn busy_instance_waits_before_send_and_dispatches_each_request_once() {
+        let name = test_name();
+        let server = pipe(&name).unwrap();
+        let first = start_test(&name, Action::Status {});
+        connect_test(&server);
+        // Raw Windows busy check: same access mask as the production client.
+        let busy = OpenOptions::new().read(true).write(true).access_mode(0x100083)
+            .security_qos_flags(SECURITY_SQOS_PRESENT).open(&name).unwrap_err();
+        assert_eq!(busy.raw_os_error(), Some(ERROR_PIPE_BUSY as i32));
+        let second = start_test(&name, Action::MimoOptIn { expected: false, enabled: true });
+        let calls = AtomicUsize::new(0);
+        handle(server.raw(), |a| {
+            assert_eq!(a, Action::Status {});
+            calls.fetch_add(1, Ordering::SeqCst);
+            sleep(Duration::from_millis(300));
+            fake(2)
+        });
+        unsafe { DisconnectNamedPipe(server.raw()); }
+        connect_test(&server);
+        handle(server.raw(), |a| {
+            assert_eq!(a, Action::MimoOptIn { expected: false, enabled: true });
+            calls.fetch_add(1, Ordering::SeqCst);
+            fake(3)
+        });
+        unsafe { DisconnectNamedPipe(server.raw()); }
+        assert_eq!(first.join().unwrap().unwrap().mode, Some(2));
+        assert_eq!(second.join().unwrap().unwrap().mode, Some(3));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn disconnected_receipt_is_unknown_and_never_replayed() {
+        let name = test_name();
+        let server = pipe(&name).unwrap();
+        let client = start_test(&name, Action::MimoOptIn { expected: false, enabled: true });
+        connect_test(&server);
+        let mut input = [0u8; 512];
+        let n = read(server.raw(), &mut input).unwrap();
+        assert_eq!(serde_json::from_slice::<Action>(&input[..n]).unwrap(),
+            Action::MimoOptIn { expected: false, enabled: true });
+        unsafe { DisconnectNamedPipe(server.raw()); }
+        let err = client.join().unwrap().unwrap_err();
+        assert!(err.contains("结果未知"), "{err}");
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end {
+            assert!(!connected(server.raw()), "request was replayed after send");
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn separate_connections_progress_while_another_pipe_is_occupied() {
+        let busy_name = test_name();
+        let free_name = test_name();
+        let busy = pipe(&busy_name).unwrap();
+        let free = pipe(&free_name).unwrap();
+        let first = start_test(&busy_name, Action::Telemetry {});
+        connect_test(&busy);
+        let second = start_test(&free_name, Action::MimoStatus {});
+        connect_test(&free);
+        handle(free.raw(), |a| { assert_eq!(a, Action::MimoStatus {}); fake(3) });
+        unsafe { DisconnectNamedPipe(free.raw()); }
+        assert_eq!(second.join().unwrap().unwrap().mode, Some(3));
+        handle(busy.raw(), |a| { assert_eq!(a, Action::Telemetry {}); fake(2) });
+        unsafe { DisconnectNamedPipe(busy.raw()); }
+        assert_eq!(first.join().unwrap().unwrap().mode, Some(2));
+    }
+
+    #[test]
+    fn board_gate_is_serial_and_mimo_never_waits_behind_it() {
+        let guard = FIRMWARE_GATE.lock();
+        let (tx, rx) = mpsc::channel();
+        let m = std::thread::spawn(move || {
+            tx.send(dispatch_with(Lane::MimoStatus, Action::MimoStatus {}, |_| fake(3))).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap().mode, Some(3));
+        m.join().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let t = std::thread::spawn(move || {
+            tx.send(dispatch_with(Lane::Telemetry, Action::Telemetry {}, |_| panic!("telemetry entered occupied board gate"))).unwrap();
+        });
+        let err = rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap_err();
+        assert!(err.contains("未执行"));
+        t.join().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let b = std::thread::spawn(move || {
+            tx.send(dispatch_with(Lane::BatteryStatus, Action::ChargeStatus {}, |_| fake(2))).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        parking_lot::MutexGuard::unlock_fair(guard);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap().mode, Some(2));
+        b.join().unwrap();
+        assert!(dispatch_with(Lane::MimoStatus, Action::MimoOptIn { expected: false, enabled: true },
+            |_| panic!("write accepted on status-only lane")).is_err());
+    }
+
     #[test]
     fn local_pipe_roundtrip_with_zero_hardware_access() {
         let pid = std::process::id();
-        let name = format!("{}.test.{pid}", PIPE);
+        let name = format!("{}.test.{pid}", openrevo_hardware::PIPE);
         let server = pipe(&name).unwrap();
         let worker = std::thread::spawn(move || {
             openrevo_hardware::exchange(&name, pid, br#"{"op":"status"}"#)
         });
         let end = Instant::now() + Duration::from_secs(4);
-        while !connected(server.0) {
+        while !connected(server.raw()) {
             if worker.is_finished() {
                 panic!("client: {:?}", worker.join().unwrap());
             }
             assert!(Instant::now() < end, "test client did not connect");
             sleep(Duration::from_millis(20));
         }
-        assert!(!approved_client(server.0));
-        handle(server.0, |a| {
+        assert!(!approved_client(server.raw()));
+        handle(server.raw(), |a| {
             assert_eq!(a, Action::Status {});
             Ok(openrevo_hardware::Snapshot {
                 mode: Some(2),

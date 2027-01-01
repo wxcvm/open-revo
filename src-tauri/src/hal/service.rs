@@ -51,7 +51,7 @@ pub fn execute(action: Action) -> Reply {
     }
     let gate = verify_identity(Some(vault::xingyao::MODEL_ID), &bios);
     match action {
-        Action::Status {} | Action::Telemetry {} => {}
+        Action::Status {} | Action::Telemetry {} | Action::ChargeStatus {} => {}
         Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => return Err("MIMO 命令仅由网络策略服务处理".into()),
         Action::Mode { expected, value } => {
             guard(native::read_mode()?, expected)?;
@@ -91,6 +91,15 @@ pub fn execute(action: Action) -> Reply {
         }
     }
     let mut result = Snapshot::default();
+    if matches!(action, Action::ChargeStatus {}) {
+        let c = p916f_charge::query_state(&gate);
+        if let (true, Some(on), Some(a), Some(b)) = (c.available, c.enabled, c.threshold1, c.threshold2) {
+            result.charge = Some((on, a, b));
+        } else {
+            result.warnings.push(format!("充电上限：{}", c.reason.unwrap_or_default()));
+        }
+        return Ok(result);
+    }
     let mut warn = |label: &str, detail: String| result.warnings.push(format!("{label}：{detail}"));
     match native::read_mode() {
         Ok(v) => result.mode = Some(v),
@@ -119,7 +128,7 @@ pub fn execute(action: Action) -> Reply {
 
 fn confirm(action: Action, s: Snapshot) -> Reply {
     let verified = match action {
-        Action::Status {} | Action::Telemetry {} => true,
+        Action::Status {} | Action::Telemetry {} | Action::ChargeStatus {} => true,
         Action::MimoStatus {} | Action::MimoOptIn { .. } | Action::MimoRetryRestore {} => false,
         Action::Mode { value, .. } => s.mode == Some(value),
         Action::Timer { seconds, .. } => s.timer == Some(seconds),
