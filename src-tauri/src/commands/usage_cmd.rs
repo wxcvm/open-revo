@@ -361,7 +361,7 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn get_wifi_plan_policy() -> Result<crate::system::windows_energy::WifiPlanPolicy, String> {
+pub(crate) async fn get_wifi_plan_policy() -> Result<crate::system::windows_energy::WifiPlanPolicy, String> {
     tauri::async_runtime::spawn_blocking(crate::system::windows_energy::read_wifi_plan_policy)
         .await.map_err(|error| error.to_string())?
 }
